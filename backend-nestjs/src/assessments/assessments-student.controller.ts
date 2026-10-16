@@ -72,7 +72,7 @@ export class AssessmentsStudentController {
     return this.assessmentsService.verifyIdentity(id, dto, studentUser);
   }
 
-  @Post(':id/violations')
+  @Post([':id/violations', ':id/violation'])
   @ApiOperation({ summary: 'Record timestamped proctoring violation and secure evidence' })
   @Throttle({
     short: { limit: 20, ttl: 1000 },

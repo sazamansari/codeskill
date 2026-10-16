@@ -21,13 +21,22 @@ export type AssessmentSection = {
   questions: AssessmentQuestionConfig[];
 };
 
+export type AssessmentMode = 'non_proctored' | 'proctored_standard' | 'proctored_manual';
+export type SubmissionPolicy = 'auto' | 'manual';
+
 export type ProctoringSettings = {
+  enabled?: boolean;
   useCamera: boolean;
   enforceFullscreen: boolean;
   blockCopyPaste: boolean;
   detectTabSwitch: boolean;
   maxTabSwitches: number;
   autoSubmitOnViolation: boolean;
+  penaltiesEnabled: boolean;
+  deductionPerViolation: number;
+  violationPenalties: Record<string, number>;
+  maxPenaltyCap: number;
+  showStudentViolationLogs: boolean;
 };
 
 interface AssessmentStore {
@@ -40,6 +49,8 @@ interface AssessmentStore {
   negativeMarking: boolean;
   category: string;
   allowedAttempts: number;
+  mode: AssessmentMode;
+  submissionPolicy: SubmissionPolicy;
   proctoring: ProctoringSettings;
   sections: AssessmentSection[];
   status: 'draft' | 'published';
@@ -51,9 +62,11 @@ interface AssessmentStore {
   setPassingMarks: (marks: number | '') => void;
   setCategory: (cat: string) => void;
   setAllowedAttempts: (attempts: number) => void;
+  setMode: (mode: AssessmentMode) => void;
+  setSubmissionPolicy: (policy: SubmissionPolicy) => void;
   setProctoring: (proctoring: Partial<ProctoringSettings>) => void;
   setStatus: (status: 'draft' | 'published') => void;
-  hydrate: (assessment: Omit<Partial<Pick<AssessmentStore, 'title' | 'code' | 'description' | 'instructions' | 'durationMinutes' | 'passingMarks' | 'negativeMarking' | 'category' | 'allowedAttempts' | 'proctoring' | 'sections' | 'status'>>, 'proctoring'> & { proctoring?: Partial<ProctoringSettings> }) => void;
+  hydrate: (assessment: Omit<Partial<Pick<AssessmentStore, 'title' | 'code' | 'description' | 'instructions' | 'durationMinutes' | 'passingMarks' | 'negativeMarking' | 'category' | 'allowedAttempts' | 'mode' | 'submissionPolicy' | 'proctoring' | 'sections' | 'status'>>, 'proctoring'> & { proctoring?: Partial<ProctoringSettings> }) => void;
   reset: () => void;
 
   addSection: () => void;
@@ -66,12 +79,23 @@ interface AssessmentStore {
 }
 
 const defaultProctoring: ProctoringSettings = {
+  enabled: true,
   useCamera: true,
   enforceFullscreen: true,
   blockCopyPaste: true,
   detectTabSwitch: true,
   maxTabSwitches: 3,
   autoSubmitOnViolation: true,
+  penaltiesEnabled: false,
+  deductionPerViolation: 1,
+  violationPenalties: {
+    tab_switch: 2,
+    fullscreen_exit: 2,
+    face_not_detected: 1,
+    multiple_faces: 3,
+  },
+  maxPenaltyCap: 10,
+  showStudentViolationLogs: true,
 };
 
 export const useAssessmentStore = create<AssessmentStore>((set) => ({
@@ -89,6 +113,8 @@ export const useAssessmentStore = create<AssessmentStore>((set) => ({
   negativeMarking: true,
   category: 'exam',
   allowedAttempts: 1,
+  mode: 'proctored_standard',
+  submissionPolicy: 'auto',
   proctoring: defaultProctoring,
   sections: [{ id: 'sec-1', title: 'Section A', description: '', order: 0, timeLimit: 0, questions: [] }],
   status: 'draft',
@@ -100,13 +126,68 @@ export const useAssessmentStore = create<AssessmentStore>((set) => ({
   setPassingMarks: (passingMarks) => set({ passingMarks }),
   setCategory: (category) => set({ category }),
   setAllowedAttempts: (allowedAttempts) => set({ allowedAttempts }),
+  setMode: (mode) => set((state) => {
+    if (mode === 'non_proctored') {
+      return {
+        mode,
+        submissionPolicy: 'auto',
+        proctoring: {
+          ...state.proctoring,
+          enabled: false,
+          useCamera: false,
+          enforceFullscreen: false,
+          blockCopyPaste: false,
+          detectTabSwitch: false,
+          autoSubmitOnViolation: false,
+          penaltiesEnabled: false,
+        },
+      };
+    }
+    if (mode === 'proctored_manual') {
+      return {
+        mode,
+        submissionPolicy: 'manual',
+        proctoring: {
+          ...state.proctoring,
+          enabled: true,
+          useCamera: true,
+          enforceFullscreen: true,
+          blockCopyPaste: true,
+          detectTabSwitch: true,
+          autoSubmitOnViolation: false,
+          penaltiesEnabled: true,
+          showStudentViolationLogs: true,
+        },
+      };
+    }
+    return {
+      mode: 'proctored_standard',
+      submissionPolicy: 'auto',
+      proctoring: {
+        ...state.proctoring,
+        enabled: true,
+        useCamera: true,
+        enforceFullscreen: true,
+        blockCopyPaste: true,
+        detectTabSwitch: true,
+        autoSubmitOnViolation: true,
+      },
+    };
+  }),
+  setSubmissionPolicy: (submissionPolicy) => set({ submissionPolicy }),
   setProctoring: (proctoring) => set((state) => ({ proctoring: { ...state.proctoring, ...proctoring } })),
   setStatus: (status) => set({ status }),
-  hydrate: (assessment) => set((state) => ({
-    ...assessment,
-    proctoring: { ...defaultProctoring, ...assessment.proctoring },
-    sections: assessment.sections ?? state.sections,
-  })),
+  hydrate: (assessment) => set((state) => {
+    const rawMode = assessment.mode || (assessment.proctoring?.enabled === false ? 'non_proctored' : 'proctored_standard');
+    const rawPolicy = assessment.submissionPolicy || (rawMode === 'proctored_manual' ? 'manual' : 'auto');
+    return {
+      ...assessment,
+      mode: rawMode,
+      submissionPolicy: rawPolicy,
+      proctoring: { ...defaultProctoring, ...assessment.proctoring },
+      sections: assessment.sections ?? state.sections,
+    };
+  }),
   reset: () => set({
     title: '',
     code: `EXAM-${Date.now().toString().slice(-4)}`,
@@ -122,6 +203,8 @@ export const useAssessmentStore = create<AssessmentStore>((set) => ({
     negativeMarking: true,
     category: 'exam',
     allowedAttempts: 1,
+    mode: 'proctored_standard',
+    submissionPolicy: 'auto',
     proctoring: defaultProctoring,
     sections: [{ id: 'sec-1', title: 'Section A', description: '', order: 0, timeLimit: 0, questions: [] }],
     status: 'draft',

@@ -1,14 +1,21 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
-import { adminContestsAPI, adminProblemsAPI } from "@/config/api";
+import { adminContestsAPI, adminProblemsAPI, adminQuestionsAPI } from "@/config/api";
 import Link from "next/link";
-import { ArrowLeft, Save, Search, CheckCircle2, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Save, Search, CheckCircle2, ShieldCheck, Code2, ListChecks, CheckSquare, Square, Filter } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { isAxiosError } from "axios";
 
-interface ProblemOption { _id: string; title: string; slug: string; difficulty: string }
+interface ProblemOption {
+  _id: string;
+  title: string;
+  slug: string;
+  difficulty: string;
+  type?: string;
+  topic?: string;
+}
 interface ContestData {
   title: string; slug: string; description: string; startTime: string; endTime: string;
   isPrivate: boolean; password?: string; isPublished: boolean; problems: string[];
@@ -67,15 +74,48 @@ export default function ContestForm({ contestId }: { contestId?: string }) {
   const [allProblems, setAllProblems] = useState<ProblemOption[]>([]);
   const [selectedProblems, setSelectedProblems] = useState<string[]>([]);
   const [problemSearch, setProblemSearch] = useState("");
+  const [typeFilter, setTypeFilter] = useState<"all" | "coding" | "mcq">("all");
 
   useEffect(() => {
     let active = true;
     Promise.all([
-      adminProblemsAPI.getAll(),
+      adminProblemsAPI.getAll({ limit: 1000 }).catch(() => ({ data: { problems: [] } })),
+      adminQuestionsAPI?.getAll
+        ? adminQuestionsAPI.getAll({ limit: 1000 }).catch(() => ({ data: { questions: [] } }))
+        : Promise.resolve({ data: { questions: [] } }),
       contestId ? adminContestsAPI.getById(contestId) : Promise.resolve(null),
-    ]).then(([problemsResponse, contestResponse]) => {
+    ]).then(([problemsResponse, questionsResponse, contestResponse]) => {
       if (!active) return;
-      setAllProblems(problemsResponse.data.problems || []);
+
+      const pItems: ProblemOption[] = (problemsResponse.data?.problems || []).map((p: any) => ({
+        _id: String(p._id || p.id),
+        title: p.title || p.question || "Untitled Problem",
+        slug: p.slug || `problem-${p._id || p.id}`,
+        difficulty: p.difficulty || "medium",
+        type: p.type || "coding",
+        topic: p.topic || p.category,
+      }));
+
+      const qItems: ProblemOption[] = (questionsResponse.data?.questions || []).map((q: any) => ({
+        _id: String(q.id || q._id),
+        title: q.title || q.question || "Untitled Question",
+        slug: q.slug || `question-${q.id || q._id}`,
+        difficulty: q.difficulty || "medium",
+        type: q.questionType || "question",
+        topic: q.topic || q.subtopic,
+      }));
+
+      const seen = new Set<string>();
+      const combined: ProblemOption[] = [];
+      [...pItems, ...qItems].forEach((item) => {
+        if (!seen.has(item._id)) {
+          seen.add(item._id);
+          combined.push(item);
+        }
+      });
+
+      setAllProblems(combined);
+
       if (contestResponse) {
         const contest: ContestData = contestResponse.data.contest || contestResponse.data;
         const antiCheat = contest.antiCheatConfig || {};
@@ -177,10 +217,41 @@ export default function ContestForm({ contestId }: { contestId?: string }) {
     }
   };
 
-  const filteredProblems = allProblems.filter(p => 
-    p.title.toLowerCase().includes(problemSearch.toLowerCase()) ||
-    p.slug.toLowerCase().includes(problemSearch.toLowerCase())
+  const codingCount = useMemo(() =>
+    allProblems.filter(p => ["coding", "dsa", "algorithmic"].includes(String(p.type || "").toLowerCase())).length,
+    [allProblems]
   );
+  const mcqCount = useMemo(() =>
+    allProblems.filter(p => !["coding", "dsa", "algorithmic"].includes(String(p.type || "").toLowerCase())).length,
+    [allProblems]
+  );
+
+  const filteredProblems = useMemo(() => {
+    return allProblems.filter(p => {
+      const qText = problemSearch.toLowerCase().trim();
+      const matchesSearch = !qText ||
+        p.title.toLowerCase().includes(qText) ||
+        p.slug.toLowerCase().includes(qText) ||
+        (p.topic && p.topic.toLowerCase().includes(qText)) ||
+        (p.difficulty && p.difficulty.toLowerCase().includes(qText));
+
+      if (!matchesSearch) return false;
+      const isCoding = ["coding", "dsa", "algorithmic"].includes(String(p.type || "").toLowerCase());
+      if (typeFilter === "coding") return isCoding;
+      if (typeFilter === "mcq") return !isCoding;
+      return true;
+    });
+  }, [allProblems, problemSearch, typeFilter]);
+
+  const selectAllFiltered = () => {
+    const idsToAdd = filteredProblems.map(p => p._id);
+    setSelectedProblems(prev => Array.from(new Set([...prev, ...idsToAdd])));
+  };
+
+  const clearFiltered = () => {
+    const idsToRemove = new Set(filteredProblems.map(p => p._id));
+    setSelectedProblems(prev => prev.filter(id => !idsToRemove.has(id)));
+  };
 
   if (!loaded) {
     return <div className="p-4 sm:p-8 max-w-5xl mx-auto space-y-4">
@@ -294,49 +365,156 @@ export default function ContestForm({ contestId }: { contestId?: string }) {
               </div>
             </div>
 
-            {/* Problem Selection Section */}
-            <div className="bg-card border border-border rounded-xl shadow-sm p-6 space-y-6 flex flex-col h-[500px]">
-              <div className="flex items-center justify-between border-b border-border pb-2">
-                <h2 className="text-lg font-semibold text-foreground">Select Problems <span className="text-red-500">*</span></h2>
-                <span className="text-sm font-medium text-primary bg-primary/10 px-2.5 py-0.5 rounded-full">
+            {/* Problem / Question Selection Section */}
+            <div className="bg-card border border-border rounded-xl shadow-sm p-6 space-y-4 flex flex-col h-[600px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-lg font-semibold text-foreground">Select Questions & Problems <span className="text-red-500">*</span></h2>
+                  <span className="text-xs font-semibold text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
+                    {allProblems.length} in DB
+                  </span>
+                </div>
+                <span className="text-sm font-semibold text-primary bg-primary/10 px-3 py-1 rounded-full">
                   {selectedProblems.length} Selected
                 </span>
               </div>
               
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                <input 
-                  type="text" 
-                  placeholder="Search problem bank..." 
-                  value={problemSearch}
-                  onChange={(e) => setProblemSearch(e.target.value)}
-                  className="w-full pl-9 pr-4 py-2 bg-background border border-border rounded-lg text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all"
-                />
+              {/* Search and Filters */}
+              <div className="space-y-3">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                  <input 
+                    type="text" 
+                    placeholder="Search by title, topic, difficulty, or slug..." 
+                    value={problemSearch}
+                    onChange={(e) => setProblemSearch(e.target.value)}
+                    className="w-full pl-9 pr-4 py-2 bg-background border border-border rounded-lg text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  {/* Category Pills */}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setTypeFilter("all")}
+                      className={`px-3 py-1 rounded-lg font-medium transition-all ${
+                        typeFilter === "all"
+                          ? "bg-primary text-primary-foreground shadow-sm"
+                          : "bg-muted text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      All ({allProblems.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTypeFilter("coding")}
+                      className={`px-3 py-1 rounded-lg font-medium transition-all inline-flex items-center gap-1 ${
+                        typeFilter === "coding"
+                          ? "bg-sky-600 text-white shadow-sm"
+                          : "bg-muted text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <Code2 className="w-3 h-3" /> Coding ({codingCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTypeFilter("mcq")}
+                      className={`px-3 py-1 rounded-lg font-medium transition-all inline-flex items-center gap-1 ${
+                        typeFilter === "mcq"
+                          ? "bg-purple-600 text-white shadow-sm"
+                          : "bg-muted text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <ListChecks className="w-3 h-3" /> MCQ / Objective ({mcqCount})
+                    </button>
+                  </div>
+
+                  {/* Quick Select Actions */}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={selectAllFiltered}
+                      className="text-primary hover:underline font-medium"
+                    >
+                      Select all filtered ({filteredProblems.length})
+                    </button>
+                    {selectedProblems.length > 0 && (
+                      <>
+                        <span className="text-muted-foreground">•</span>
+                        <button
+                          type="button"
+                          onClick={clearFiltered}
+                          className="text-red-500 hover:underline font-medium"
+                        >
+                          Clear selected
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto space-y-2 pr-2">
+              {/* Problem / Question List */}
+              <div className="flex-1 overflow-y-auto space-y-2 pr-1 divide-y divide-border/20">
                 {filteredProblems.length === 0 ? (
-                  <div className="text-center text-muted-foreground text-sm py-8">No problems found.</div>
+                  <div className="text-center text-muted-foreground text-sm py-12">
+                    No questions match your search or filter.
+                  </div>
                 ) : (
                   filteredProblems.map(problem => {
                     const isSelected = selectedProblems.includes(problem._id);
+                    const isCoding = ["coding", "dsa", "algorithmic"].includes(String(problem.type || "").toLowerCase());
+                    const diff = String(problem.difficulty || "medium").toLowerCase();
+                    const diffColor =
+                      diff === "easy"
+                        ? "text-emerald-500 bg-emerald-500/10 border-emerald-500/20"
+                        : diff === "hard"
+                        ? "text-rose-500 bg-rose-500/10 border-rose-500/20"
+                        : "text-amber-500 bg-amber-500/10 border-amber-500/20";
+
                     return (
                       <div 
                         key={problem._id}
                         onClick={() => toggleProblemSelection(problem._id)}
-                        className={`p-3 rounded-lg border cursor-pointer transition-all flex items-center justify-between ${
+                        className={`p-3 rounded-lg border cursor-pointer transition-all flex items-center justify-between gap-3 ${
                           isSelected 
-                            ? 'border-primary bg-primary/10 shadow-[0_0_0_1px_rgba(37,99,235,0.2)]' 
-                            : 'border-border hover:border-muted-foreground/40 hover:bg-muted/40'
+                            ? "border-primary bg-primary/10 shadow-[0_0_0_1px_rgba(37,99,235,0.2)]" 
+                            : "border-border hover:border-muted-foreground/40 hover:bg-muted/40"
                         }`}
                       >
-                        <div>
-                          <p className={`text-sm font-medium ${isSelected ? 'text-primary' : 'text-foreground'}`}>{problem.title}</p>
-                          <p className="text-xs text-muted-foreground mt-0.5">{problem.difficulty} • {problem.slug}</p>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded border ${
+                              isCoding ? "text-sky-500 bg-sky-500/10 border-sky-500/20" : "text-purple-500 bg-purple-500/10 border-purple-500/20"
+                            }`}>
+                              {isCoding ? "Coding" : "MCQ"}
+                            </span>
+                            <span className={`text-[10px] font-medium capitalize px-2 py-0.5 rounded border ${diffColor}`}>
+                              {problem.difficulty}
+                            </span>
+                            {problem.topic && (
+                              <span className="text-[10px] text-muted-foreground bg-muted px-2 py-0.5 rounded">
+                                {problem.topic}
+                              </span>
+                            )}
+                          </div>
+                          <p className={`text-sm font-semibold mt-1 truncate ${isSelected ? "text-primary" : "text-foreground"}`}>
+                            {problem.title}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground truncate mt-0.5 font-mono">
+                            {problem.slug}
+                          </p>
                         </div>
-                        {isSelected && <CheckCircle2 className="w-5 h-5 text-primary" />}
+                        <div className="flex-shrink-0">
+                          {isSelected ? (
+                            <CheckCircle2 className="w-5 h-5 text-primary" />
+                          ) : (
+                            <div className="w-5 h-5 rounded border border-muted-foreground/30 hover:border-foreground transition-colors" />
+                          )}
+                        </div>
                       </div>
-                    )
+                    );
                   })
                 )}
               </div>

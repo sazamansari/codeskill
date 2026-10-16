@@ -65,8 +65,12 @@ export default function AssessmentResultsPage({
       "Student UID",
       "Student Name",
       "Email",
+      "Assessment Mode",
+      "Submission Policy",
       "Total Attempts",
-      "Best Score",
+      "Raw Score",
+      "Proctoring Penalty",
+      "Final Score",
       "All Scores Breakdown",
       "Max Score",
       "Percentage",
@@ -85,7 +89,11 @@ export default function AssessmentResultsPage({
       a.studentUid,
       `"${a.studentName}"`,
       a.studentEmail,
+      a.mode || data?.assessment?.mode || "proctored_standard",
+      a.submissionPolicy || data?.assessment?.submissionPolicy || "automatic",
       a.totalAttempts || a.allAttempts?.length || 1,
+      a.rawScore ?? a.score,
+      a.proctoringPenalty ?? 0,
       a.score,
       `"${(a.allAttempts || []).map((att: any) => `#${att.attemptNumber}: ${att.score}pts`).join(" | ") || a.score}"`,
       a.maxScore,
@@ -170,7 +178,7 @@ export default function AssessmentResultsPage({
             />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-xl font-bold tracking-tight text-slate-900">
                 {data?.assessment?.title || "Assessment Results"}
               </h1>
@@ -180,6 +188,20 @@ export default function AssessmentResultsPage({
               {data?.assessment?.code && (
                 <span className="px-2 py-0.5 rounded text-xs font-mono font-bold bg-slate-100 text-slate-700 border border-slate-200">
                   {data.assessment.code}
+                </span>
+              )}
+              {data?.assessment?.mode && (
+                <span className="px-2.5 py-0.5 rounded text-xs font-semibold bg-primary/10 text-primary border border-primary/20">
+                  {data.assessment.mode === "non_proctored"
+                    ? "Non-Proctored"
+                    : data.assessment.mode === "proctored_manual"
+                    ? "Proctored (Manual Submission)"
+                    : "Proctored (Standard)"}
+                </span>
+              )}
+              {data?.assessment?.mode !== "non_proctored" && data?.assessment?.submissionPolicy && (
+                <span className="px-2 py-0.5 rounded text-[11px] font-mono text-muted-foreground bg-muted border border-border">
+                  Policy: {data.assessment.submissionPolicy === "manual" ? "Manual Confirmation" : "Automatic"}
                 </span>
               )}
             </div>
@@ -357,6 +379,11 @@ export default function AssessmentResultsPage({
                           <span className="font-bold text-emerald-400 text-sm">{att.score}</span>
                           <span className="text-[11px] text-muted-foreground"> / {att.maxScore}</span>
                         </div>
+                        {Number(att.proctoringPenalty) > 0 && (
+                          <div className="text-[10px] text-rose-400 font-mono mt-0.5" title="Deductions from proctoring violations">
+                            Raw: {att.rawScore ?? att.score} | Pen: -{att.proctoringPenalty}
+                          </div>
+                        )}
                         {att.allAttempts && att.allAttempts.length > 1 && (
                           <div className="flex items-center gap-1 mt-1.5 flex-wrap justify-center max-w-[220px] mx-auto">
                             {att.allAttempts.map((item: any, i: number) => (
@@ -479,8 +506,15 @@ export default function AssessmentResultsPage({
                         </span>
                       </td>
                       <td className="p-3.5 text-center">
-                        <span className="font-bold text-foreground text-sm">{att.score}</span>
-                        <span className="text-[11px] text-muted-foreground"> / {att.maxScore}</span>
+                        <div>
+                          <span className="font-bold text-foreground text-sm">{att.score}</span>
+                          <span className="text-[11px] text-muted-foreground"> / {att.maxScore}</span>
+                        </div>
+                        {Number(att.proctoringPenalty) > 0 && (
+                          <div className="text-[10px] text-rose-400 font-mono mt-0.5">
+                            Raw: {att.rawScore ?? att.score} | Pen: -{att.proctoringPenalty}
+                          </div>
+                        )}
                         <span className="block text-[10px] text-muted-foreground">({att.percentage}%)</span>
                       </td>
                       <td className="p-3.5 text-center capitalize font-mono text-[11px]">
@@ -569,18 +603,22 @@ export default function AssessmentResultsPage({
             </div>
 
             {/* Candidate Summary Pills */}
-            <div className="grid grid-cols-4 gap-2 text-center text-xs p-3 rounded-xl bg-muted/30 border border-border font-mono">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs p-3 rounded-xl bg-muted/30 border border-border font-mono">
               <div>
-                <span className="text-[10px] text-muted-foreground uppercase font-bold">Best Score</span>
+                <span className="text-[10px] text-muted-foreground uppercase font-bold">Final Score</span>
                 <div className="font-bold text-foreground">{selectedCandidate.score} / {selectedCandidate.maxScore}</div>
+              </div>
+              <div>
+                <span className="text-[10px] text-muted-foreground uppercase font-bold">Raw Score</span>
+                <div className="font-bold text-muted-foreground">{selectedCandidate.rawScore ?? selectedCandidate.score} pts</div>
+              </div>
+              <div>
+                <span className="text-[10px] text-muted-foreground uppercase font-bold">Penalty Applied</span>
+                <div className="font-bold text-rose-400">-{selectedCandidate.proctoringPenalty || 0} pts</div>
               </div>
               <div>
                 <span className="text-[10px] text-muted-foreground uppercase font-bold">Accuracy</span>
                 <div className="font-bold text-foreground">{selectedCandidate.accuracy || 0}%</div>
-              </div>
-              <div>
-                <span className="text-[10px] text-muted-foreground uppercase font-bold">Attempts</span>
-                <div className="font-bold text-primary font-mono">{selectedCandidate.totalAttempts || selectedCandidate.attemptNumber || 1}</div>
               </div>
               <div>
                 <span className="text-[10px] text-muted-foreground uppercase font-bold">Tab Switches</span>
@@ -647,8 +685,13 @@ export default function AssessmentResultsPage({
                           {getViolationIcon(v.type)}
                         </div>
                         <div>
-                          <div className="font-semibold text-foreground capitalize">
-                            {v.type ? v.type.replace(/_/g, " ") : "Proctoring Alert"}
+                          <div className="font-semibold text-foreground capitalize flex items-center gap-2">
+                            <span>{v.type ? v.type.replace(/_/g, " ") : "Proctoring Alert"}</span>
+                            {Number(v.marksDeduction) > 0 && (
+                              <span className="text-[10px] font-mono font-bold text-rose-400 bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/20">
+                                -{v.marksDeduction} pts
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-muted-foreground mt-0.5">
                             {v.details || "Security incident recorded during exam session"}

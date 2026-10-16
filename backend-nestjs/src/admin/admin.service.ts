@@ -860,6 +860,26 @@ export class AdminService {
     qb.orderBy('p.createdAt', 'DESC').skip(skip).take(limit);
 
     const [problems, total] = await qb.getManyAndCount();
+    if (problems.length === 0) {
+      const qbQ = this.questionModel.createQueryBuilder('q');
+      if (search && search.trim()) {
+        qbQ.where('q.question ILIKE :s OR q.title ILIKE :s', { s: `%${search.trim()}%` });
+      }
+      qbQ.orderBy('q.createdAt', 'DESC').skip(skip).take(limit);
+      const [questions, qTotal] = await qbQ.getManyAndCount();
+      return {
+        problems: questions.map((q) => ({
+          ...q,
+          _id: q.id,
+          title: q.title || q.question,
+          slug: q.slug || `question-${q.id}`,
+        })),
+        total: qTotal,
+        page,
+        pages: Math.ceil(qTotal / limit),
+      };
+    }
+
     return {
       problems: problems.map((p) => ({ ...p, _id: p.id })),
       total,
@@ -873,7 +893,20 @@ export class AdminService {
       where: [{ id }, { mongoId: id }],
       relations: { statement: true, config: true, testCases: true },
     });
-    if (!problem) throw new NotFoundException('Problem not found');
+    if (!problem) {
+      const q = await this.questionModel.findOne({
+        where: [{ id }, { mongoId: id }],
+      });
+      if (q) {
+        return {
+          ...q,
+          _id: q.id,
+          title: q.title || q.question,
+          slug: q.slug || `question-${q.id}`,
+        };
+      }
+      throw new NotFoundException('Problem not found');
+    }
     return { ...problem, _id: problem.id };
   }
 

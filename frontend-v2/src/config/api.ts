@@ -623,6 +623,8 @@ export const studentAssessmentsAPI = {
   retakeAttempt: (id: string) => api.post(`/assessments/${id}/retake`),
   recordProctorCapture: (id: string, data: { type: string; image: string; filename: string; timestamp: string }) =>
     api.post(`/assessments/${id}/proctor-capture`, data),
+  recordViolation: (id: string, data: { type: string; details?: string; timestamp?: string; metadata?: any }) =>
+    api.post(`/assessments/${id}/violations`, data),
 };
 
 

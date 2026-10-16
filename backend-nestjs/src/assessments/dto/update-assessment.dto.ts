@@ -15,6 +15,10 @@ import { AssessmentSectionDto } from './create-assessment.dto';
 class UpdateAssessmentProctoringDto {
   @IsBoolean()
   @IsOptional()
+  enabled?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
   useCamera?: boolean;
 
   @IsBoolean()
@@ -38,6 +42,29 @@ class UpdateAssessmentProctoringDto {
   @IsBoolean()
   @IsOptional()
   autoSubmitOnViolation?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  penaltiesEnabled?: boolean;
+
+  @IsNumber()
+  @Type(() => Number)
+  @Min(0)
+  @IsOptional()
+  deductionPerViolation?: number;
+
+  @IsOptional()
+  violationPenalties?: Record<string, number>;
+
+  @IsNumber()
+  @Type(() => Number)
+  @Min(0)
+  @IsOptional()
+  maxPenaltyCap?: number;
+
+  @IsBoolean()
+  @IsOptional()
+  showStudentViolationLogs?: boolean;
 }
 
 export class UpdateAssessmentDto {
@@ -153,6 +180,16 @@ export class UpdateAssessmentDto {
   @Type(() => Number)
   @IsOptional()
   allowedAttempts?: number;
+
+  @IsString()
+  @IsEnum(['non_proctored', 'proctored_standard', 'proctored_manual'])
+  @IsOptional()
+  mode?: 'non_proctored' | 'proctored_standard' | 'proctored_manual';
+
+  @IsString()
+  @IsEnum(['auto', 'manual'])
+  @IsOptional()
+  submissionPolicy?: 'auto' | 'manual';
 }
 
 export class UpdateAssessmentStatusDto {

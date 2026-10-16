@@ -4,11 +4,12 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { adminAssessmentsAPI, adminQuestionsAPI, adminUsersAPI } from "@/config/api";
-import { useAssessmentStore, type ProctoringSettings } from "./_store/useAssessmentStore";
+import { useAssessmentStore, type ProctoringSettings, type AssessmentMode, type SubmissionPolicy } from "./_store/useAssessmentStore";
 import QuestionPicker from "./_components/QuestionPicker";
 import {
   ArrowLeft, CheckCircle2, Clock, Plus, Trash2, ShieldAlert,
-  GripVertical, Settings, Save, Sparkles, X
+  GripVertical, Settings, Save, Sparkles, X, ShieldCheck, ShieldOff,
+  AlertTriangle, Sliders, HelpCircle, Send
 } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { ToastProvider, useToast } from "../../questions/create/_components/Toast"; // Reuse toast
@@ -55,6 +56,8 @@ type AssessmentApiData = {
   negativeMarking?: boolean;
   category?: string;
   allowedAttempts?: number;
+  mode?: AssessmentMode;
+  submissionPolicy?: SubmissionPolicy;
   proctoring?: Partial<ProctoringSettings>;
   status?: string;
   targetSemesters?: string[];
@@ -234,6 +237,8 @@ function AssessmentBuilder() {
           negativeMarking: assessment.negativeMarking ?? true,
           category: assessment.category || "exam",
           allowedAttempts: Number(assessment.allowedAttempts ?? 1),
+          mode: assessment.mode,
+          submissionPolicy: assessment.submissionPolicy,
           proctoring: assessment.proctoring || {},
           sections,
           status: assessment.status === "published" ? "published" : "draft",
@@ -386,6 +391,8 @@ function AssessmentBuilder() {
         startTime: startTime ? new Date(startTime).toISOString() : editingId ? null : undefined,
         endTime: endTime ? new Date(endTime).toISOString() : editingId ? null : undefined,
         negativeMarking: store.negativeMarking,
+        mode: store.mode,
+        submissionPolicy: store.submissionPolicy,
         proctoring: store.proctoring,
         instructions: store.instructions,
         status,
@@ -483,9 +490,9 @@ function AssessmentBuilder() {
         {/* Configuration */}
         <section className="bg-card border border-border rounded-2xl p-6 space-y-5 shadow-sm">
           <h2 className="text-base font-bold flex items-center gap-2">
-            <Clock className="w-4 h-4 text-primary" /> Configuration & Proctoring
+            <Clock className="w-4 h-4 text-primary" /> General Assessment Configuration
           </h2>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-5 pb-5 border-b border-border">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
             <div className="space-y-1.5">
               <label className="text-xs font-semibold">Duration (min)</label>
               <input type="number" value={store.durationMinutes} onChange={e => store.setDurationMinutes(Number(e.target.value))} className="w-full px-3.5 py-2.5 bg-background border border-border rounded-xl text-sm focus:ring-1 focus:ring-primary" />
@@ -511,25 +518,338 @@ function AssessmentBuilder() {
               </select>
             </div>
           </div>
+        </section>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 pt-2">
-            <label className="flex items-center gap-3 p-3 rounded-xl border border-border bg-background cursor-pointer">
-              <input type="checkbox" checked={store.proctoring.useCamera} onChange={e => store.setProctoring({ useCamera: e.target.checked })} className="rounded text-primary focus:ring-primary w-4 h-4" />
-              <span className="text-sm font-semibold">Use Camera &amp; Microphone</span>
-            </label>
-            <label className="flex items-center gap-3 p-3 rounded-xl border border-border bg-background cursor-pointer">
-              <input type="checkbox" checked={store.proctoring.enforceFullscreen} onChange={e => store.setProctoring({ enforceFullscreen: e.target.checked })} className="rounded text-primary focus:ring-primary w-4 h-4" />
-              <span className="text-sm font-semibold">Enforce Fullscreen</span>
-            </label>
-            <label className="flex items-center gap-3 p-3 rounded-xl border border-border bg-background cursor-pointer">
-              <input type="checkbox" checked={store.proctoring.blockCopyPaste} onChange={e => store.setProctoring({ blockCopyPaste: e.target.checked })} className="rounded text-primary focus:ring-primary w-4 h-4" />
-              <span className="text-sm font-semibold">Block Copy/Paste</span>
-            </label>
-            <label className="flex items-center gap-3 p-3 rounded-xl border border-border bg-background cursor-pointer">
-              <input type="checkbox" checked={store.proctoring.detectTabSwitch} onChange={e => store.setProctoring({ detectTabSwitch: e.target.checked })} className="rounded text-primary focus:ring-primary w-4 h-4" />
-              <span className="text-sm font-semibold">Detect Tab Switches</span>
-            </label>
+        {/* Dedicated Proctoring & Submission Settings */}
+        <section className="bg-card border border-border rounded-2xl p-6 space-y-6 shadow-sm">
+          <div>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h2 className="text-base font-bold flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-primary" /> Proctoring &amp; Submission Settings
+              </h2>
+              <span className={`text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${
+                store.mode === 'non_proctored'
+                  ? 'bg-slate-500/10 text-slate-400 border-slate-500/20'
+                  : store.mode === 'proctored_manual'
+                    ? 'bg-amber-500/10 text-amber-500 border-amber-500/20'
+                    : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+              }`}>
+                {store.mode === 'non_proctored' ? 'Non-Proctored' : store.mode === 'proctored_manual' ? 'Proctored — Manual Submission' : 'Proctored — Standard'}
+              </span>
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              Configure examination supervision policy, candidate violation tracking, and automated marks deduction.
+            </p>
           </div>
+
+          {/* Three Assessment Mode Options */}
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-foreground">Select Assessment Mode <span className="text-rose-500">*</span></label>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {/* Option 1: Non-Proctored */}
+              <div
+                onClick={() => store.setMode('non_proctored')}
+                className={`p-4 rounded-xl border text-left cursor-pointer transition-all ${
+                  store.mode === 'non_proctored'
+                    ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                    : 'border-border bg-background hover:bg-muted/40'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-2">
+                  <div className="p-2 rounded-lg bg-slate-500/10 text-slate-400">
+                    <ShieldOff className="w-4 h-4" />
+                  </div>
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-muted text-muted-foreground border border-border">
+                    Open Mode
+                  </span>
+                </div>
+                <h3 className="text-sm font-bold text-foreground">Non-Proctored Assessment</h3>
+                <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                  No proctoring checks, camera prompts, or violation penalties. Preserves standard open assessment behavior.
+                </p>
+              </div>
+
+              {/* Option 2: Proctored Standard */}
+              <div
+                onClick={() => store.setMode('proctored_standard')}
+                className={`p-4 rounded-xl border text-left cursor-pointer transition-all ${
+                  store.mode === 'proctored_standard'
+                    ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                    : 'border-border bg-background hover:bg-muted/40'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-2">
+                  <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-500">
+                    <ShieldCheck className="w-4 h-4" />
+                  </div>
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
+                    Standard
+                  </span>
+                </div>
+                <h3 className="text-sm font-bold text-foreground">Proctored Assessment — Standard</h3>
+                <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                  Automated proctoring enabled. Tracks browser events and face verification. Automatically finalizes attempt upon reaching violation limit.
+                </p>
+              </div>
+
+              {/* Option 3: Proctored Manual */}
+              <div
+                onClick={() => store.setMode('proctored_manual')}
+                className={`p-4 rounded-xl border text-left cursor-pointer transition-all ${
+                  store.mode === 'proctored_manual'
+                    ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                    : 'border-border bg-background hover:bg-muted/40'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-2">
+                  <div className="p-2 rounded-lg bg-amber-500/10 text-amber-500">
+                    <ShieldAlert className="w-4 h-4" />
+                  </div>
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-500/10 text-amber-500 border border-amber-500/20">
+                    Manual Submit
+                  </span>
+                </div>
+                <h3 className="text-sm font-bold text-foreground">Proctored Assessment — Manual Submission</h3>
+                <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                  Proctoring and violation penalties active. Violations NEVER trigger premature auto-submit. Assessment finalizes only when student explicitly submits and confirms.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Conditional Display for Non-Proctored */}
+          {store.mode === 'non_proctored' && (
+            <div className="p-4 rounded-xl border border-slate-500/20 bg-slate-500/5 text-xs text-muted-foreground flex items-center gap-3">
+              <ShieldOff className="w-5 h-5 text-slate-400 shrink-0" />
+              <div>
+                <p className="font-semibold text-foreground">Proctoring is disabled</p>
+                <p className="text-[11px] text-muted-foreground">Students can take this assessment without webcam access, browser fullscreen gates, or violation marks deductions.</p>
+              </div>
+            </div>
+          )}
+
+          {/* Conditional Display for Proctored Modes */}
+          {store.mode !== 'non_proctored' && (
+            <div className="space-y-5 pt-2">
+              {/* Submission Policy Info */}
+              <div className="p-3.5 rounded-xl border border-border bg-background/50 flex items-center justify-between gap-4 flex-wrap">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                    <Sliders className="w-3.5 h-3.5 text-primary" /> Submission Policy:{" "}
+                    <span className="font-mono text-primary uppercase">
+                      {store.submissionPolicy === 'manual' ? 'Manual Confirmation' : 'Automatic Threshold'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {store.submissionPolicy === 'manual'
+                      ? 'Violations are recorded and penalized without ending the test. Final evaluation happens when the candidate explicitly confirms submission.'
+                      : 'Attempt terminates automatically if student exceeds maximum violations limit or face verification threshold.'}
+                  </p>
+                </div>
+                <div className="shrink-0 text-xs font-semibold px-2.5 py-1 rounded-lg border border-border bg-muted">
+                  {store.submissionPolicy === 'manual' ? 'No auto-terminate on violation' : 'Auto-terminate on violation'}
+                </div>
+              </div>
+
+              {/* Monitored Violation Types */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-foreground">Monitored Proctoring Features</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                  <label className="flex items-center gap-3 p-3 rounded-xl border border-border bg-background cursor-pointer hover:bg-muted/30 transition-colors">
+                    <input type="checkbox" checked={store.proctoring.useCamera} onChange={e => store.setProctoring({ useCamera: e.target.checked })} className="rounded text-primary focus:ring-primary w-4 h-4" />
+                    <div>
+                      <span className="text-xs font-semibold block">Camera &amp; Face Tracking</span>
+                      <span className="text-[10px] text-muted-foreground">Detect missing face, looking away, multiple faces</span>
+                    </div>
+                  </label>
+                  <label className="flex items-center gap-3 p-3 rounded-xl border border-border bg-background cursor-pointer hover:bg-muted/30 transition-colors">
+                    <input type="checkbox" checked={store.proctoring.enforceFullscreen} onChange={e => store.setProctoring({ enforceFullscreen: e.target.checked })} className="rounded text-primary focus:ring-primary w-4 h-4" />
+                    <div>
+                      <span className="text-xs font-semibold block">Enforce Fullscreen</span>
+                      <span className="text-[10px] text-muted-foreground">Gate test within full browser window</span>
+                    </div>
+                  </label>
+                  <label className="flex items-center gap-3 p-3 rounded-xl border border-border bg-background cursor-pointer hover:bg-muted/30 transition-colors">
+                    <input type="checkbox" checked={store.proctoring.blockCopyPaste} onChange={e => store.setProctoring({ blockCopyPaste: e.target.checked })} className="rounded text-primary focus:ring-primary w-4 h-4" />
+                    <div>
+                      <span className="text-xs font-semibold block">Block Copy/Paste</span>
+                      <span className="text-[10px] text-muted-foreground">Prevent clipboard &amp; right-click access</span>
+                    </div>
+                  </label>
+                  <label className="flex items-center gap-3 p-3 rounded-xl border border-border bg-background cursor-pointer hover:bg-muted/30 transition-colors">
+                    <input type="checkbox" checked={store.proctoring.detectTabSwitch} onChange={e => store.setProctoring({ detectTabSwitch: e.target.checked })} className="rounded text-primary focus:ring-primary w-4 h-4" />
+                    <div>
+                      <span className="text-xs font-semibold block">Detect Tab Switches</span>
+                      <span className="text-[10px] text-muted-foreground">Log visibility loss &amp; blur events</span>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              {/* Max tab switches threshold and student log visibility */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold flex items-center justify-between">
+                    <span>Warning / Allowed Violations Limit</span>
+                    <span className="text-[10px] text-muted-foreground">Threshold</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={store.proctoring.maxTabSwitches ?? 3}
+                    onChange={e => store.setProctoring({ maxTabSwitches: Math.max(1, Number(e.target.value)) })}
+                    className="w-full px-3.5 py-2.5 bg-background border border-border rounded-xl text-sm focus:ring-1 focus:ring-primary font-mono"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    {store.mode === 'proctored_manual'
+                      ? 'Used for student warning thresholds. Violations beyond this are still recorded and penalized.'
+                      : 'Assessment is automatically submitted when violations reach this count.'}
+                  </p>
+                </div>
+
+                <div className="space-y-1.5 flex flex-col justify-center pt-2">
+                  <label className="flex items-center gap-3 p-3.5 rounded-xl border border-border bg-background cursor-pointer hover:bg-muted/30 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={store.proctoring.showStudentViolationLogs ?? true}
+                      onChange={e => store.setProctoring({ showStudentViolationLogs: e.target.checked })}
+                      className="rounded text-primary focus:ring-primary w-4 h-4"
+                    />
+                    <div>
+                      <span className="text-xs font-semibold block">Show Live Violation Logs to Candidate</span>
+                      <span className="text-[10px] text-muted-foreground">Display current violation count &amp; provisional penalty in workspace</span>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              {/* Marks Deduction Section */}
+              <div className="p-4 rounded-2xl border border-border bg-muted/20 space-y-4">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-500" />
+                    <span className="text-sm font-bold text-foreground">Proctoring Marks Deduction &amp; Penalties</span>
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={store.proctoring.penaltiesEnabled ?? false}
+                      onChange={e => store.setProctoring({ penaltiesEnabled: e.target.checked })}
+                      className="rounded text-primary focus:ring-primary w-4 h-4"
+                    />
+                    <span className="text-xs font-semibold">Enable Penalties</span>
+                  </label>
+                </div>
+
+                {store.proctoring.penaltiesEnabled && (
+                  <div className="space-y-4 pt-2 border-t border-border">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Default Marks Deduction (per violation)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={0.5}
+                          value={store.proctoring.deductionPerViolation ?? 1}
+                          onChange={e => store.setProctoring({ deductionPerViolation: Math.max(0, Number(e.target.value)) })}
+                          className="w-full px-3.5 py-2.5 bg-background border border-border rounded-xl text-sm focus:ring-1 focus:ring-primary font-mono"
+                        />
+                        <p className="text-[10px] text-muted-foreground">Marks deducted for each unlisted violation event.</p>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Maximum Total Penalty Cap (0 = unlimited)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={1}
+                          value={store.proctoring.maxPenaltyCap ?? 0}
+                          onChange={e => store.setProctoring({ maxPenaltyCap: Math.max(0, Number(e.target.value)) })}
+                          placeholder="0 (no cap)"
+                          className="w-full px-3.5 py-2.5 bg-background border border-border rounded-xl text-sm focus:ring-1 focus:ring-primary font-mono"
+                        />
+                        <p className="text-[10px] text-muted-foreground">Total penalty cannot exceed this amount or reduce marks below zero.</p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="text-xs font-semibold text-foreground">Deductions by Violation Category (marks)</label>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div className="p-3 bg-background border border-border rounded-xl space-y-1">
+                          <span className="text-[11px] text-muted-foreground font-semibold block">Tab Switch</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.5}
+                            value={store.proctoring.violationPenalties?.tab_switch ?? 2}
+                            onChange={e => store.setProctoring({
+                              violationPenalties: {
+                                ...(store.proctoring.violationPenalties || {}),
+                                tab_switch: Math.max(0, Number(e.target.value)),
+                              }
+                            })}
+                            className="w-full px-2.5 py-1.5 bg-muted/40 border border-border rounded-lg text-xs font-mono"
+                          />
+                        </div>
+
+                        <div className="p-3 bg-background border border-border rounded-xl space-y-1">
+                          <span className="text-[11px] text-muted-foreground font-semibold block">Fullscreen Exit</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.5}
+                            value={store.proctoring.violationPenalties?.fullscreen_exit ?? 2}
+                            onChange={e => store.setProctoring({
+                              violationPenalties: {
+                                ...(store.proctoring.violationPenalties || {}),
+                                fullscreen_exit: Math.max(0, Number(e.target.value)),
+                              }
+                            })}
+                            className="w-full px-2.5 py-1.5 bg-muted/40 border border-border rounded-lg text-xs font-mono"
+                          />
+                        </div>
+
+                        <div className="p-3 bg-background border border-border rounded-xl space-y-1">
+                          <span className="text-[11px] text-muted-foreground font-semibold block">No Face Detected</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.5}
+                            value={store.proctoring.violationPenalties?.face_not_detected ?? 1}
+                            onChange={e => store.setProctoring({
+                              violationPenalties: {
+                                ...(store.proctoring.violationPenalties || {}),
+                                face_not_detected: Math.max(0, Number(e.target.value)),
+                              }
+                            })}
+                            className="w-full px-2.5 py-1.5 bg-muted/40 border border-border rounded-lg text-xs font-mono"
+                          />
+                        </div>
+
+                        <div className="p-3 bg-background border border-border rounded-xl space-y-1">
+                          <span className="text-[11px] text-muted-foreground font-semibold block">Multiple Faces</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.5}
+                            value={store.proctoring.violationPenalties?.multiple_faces ?? 3}
+                            onChange={e => store.setProctoring({
+                              violationPenalties: {
+                                ...(store.proctoring.violationPenalties || {}),
+                                multiple_faces: Math.max(0, Number(e.target.value)),
+                              }
+                            })}
+                            className="w-full px-2.5 py-1.5 bg-muted/40 border border-border rounded-lg text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Audience and availability */}

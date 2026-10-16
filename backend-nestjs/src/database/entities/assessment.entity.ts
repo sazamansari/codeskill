@@ -125,14 +125,34 @@ export class Assessment {
   @Column({ type: 'int', default: 1 })
   allowedAttempts: number;
 
+  @Column({
+    type: 'varchar',
+    length: 50,
+    default: 'proctored_standard',
+  })
+  mode: 'non_proctored' | 'proctored_standard' | 'proctored_manual';
+
+  @Column({
+    type: 'varchar',
+    length: 50,
+    default: 'auto',
+  })
+  submissionPolicy: 'auto' | 'manual';
+
   @Column({ type: 'jsonb', default: {} })
   proctoring: {
+    enabled?: boolean;
     useCamera?: boolean;
     enforceFullscreen?: boolean;
     blockCopyPaste?: boolean;
     detectTabSwitch?: boolean;
     maxTabSwitches?: number;
     autoSubmitOnViolation?: boolean;
+    penaltiesEnabled?: boolean;
+    deductionPerViolation?: number;
+    violationPenalties?: Record<string, number>;
+    maxPenaltyCap?: number;
+    showStudentViolationLogs?: boolean;
   };
 
   @Column({ type: 'jsonb', default: {} })

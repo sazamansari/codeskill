@@ -198,14 +198,30 @@ export class CreateAssessmentDto {
   @IsOptional()
   allowedAttempts?: number;
 
+  @IsString()
+  @IsEnum(['non_proctored', 'proctored_standard', 'proctored_manual'])
+  @IsOptional()
+  mode?: 'non_proctored' | 'proctored_standard' | 'proctored_manual';
+
+  @IsString()
+  @IsEnum(['auto', 'manual'])
+  @IsOptional()
+  submissionPolicy?: 'auto' | 'manual';
+
   @IsOptional()
   proctoring?: {
+    enabled?: boolean;
     useCamera?: boolean;
     enforceFullscreen?: boolean;
     blockCopyPaste?: boolean;
     detectTabSwitch?: boolean;
     maxTabSwitches?: number;
     autoSubmitOnViolation?: boolean;
+    penaltiesEnabled?: boolean;
+    deductionPerViolation?: number;
+    violationPenalties?: Record<string, number>;
+    maxPenaltyCap?: number;
+    showStudentViolationLogs?: boolean;
   };
 
   @IsArray()

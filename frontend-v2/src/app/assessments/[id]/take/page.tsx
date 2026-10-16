@@ -76,12 +76,18 @@ interface Question {
 }
 
 interface AssessmentProctoring {
+  enabled?: boolean;
   useCamera?: boolean;
   enforceFullscreen?: boolean;
   detectTabSwitch?: boolean;
   blockCopyPaste?: boolean;
   maxTabSwitches?: number;
   autoSubmitOnViolation?: boolean;
+  penaltiesEnabled?: boolean;
+  deductionPerViolation?: number;
+  violationPenalties?: Record<string, number>;
+  maxPenaltyCap?: number;
+  showStudentViolationLogs?: boolean;
 }
 
 interface ViolationEvent {
@@ -134,12 +140,19 @@ export default function TakeAssessmentPage({
   const [startError, setStartError] = useState<string | null>(null);
   const mediaCleanupRef = useRef<{ assessmentId: string; timer: number } | null>(null);
   const examPageRef = useRef<HTMLDivElement | null>(null);
+  const [assessmentMode, setAssessmentMode] = useState<string>("proctored_standard");
+  const [submissionPolicy, setSubmissionPolicy] = useState<string>("auto");
+  const [provisionalPenalty, setProvisionalPenalty] = useState<number>(0);
 
   useEffect(() => {
     let cancelled = false;
     setIsLoadingSettings(true);
     studentAssessmentsAPI.getOverview(id).then((res) => {
-      if (!cancelled) setProctoring(res.data?.assessment?.proctoring || {});
+      if (!cancelled) {
+        setProctoring(res.data?.assessment?.proctoring || {});
+        if (res.data?.assessment?.mode) setAssessmentMode(res.data.assessment.mode);
+        if (res.data?.assessment?.submissionPolicy) setSubmissionPolicy(res.data.assessment.submissionPolicy);
+      }
     }).catch((error) => {
       console.error("Failed to load assessment proctoring settings:", error);
       if (!cancelled) setProctoring({});
@@ -164,6 +177,28 @@ export default function TakeAssessmentPage({
       mediaCleanupRef.current = { assessmentId: id, timer };
     };
   }, [id]);
+
+  const isUnloadingRef = useRef(false);
+
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      isUnloadingRef.current = true;
+      if (!isSubmitting && loadedAssessmentId === id) {
+        e.preventDefault();
+        e.returnValue = "Your assessment is currently in progress. Are you sure you want to reload?";
+        return e.returnValue;
+      }
+    };
+    const handlePageHide = () => {
+      isUnloadingRef.current = true;
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("pagehide", handlePageHide);
+    };
+  }, [id, isSubmitting, loadedAssessmentId]);
 
   // Proctoring & Integrity Telemetry
   const [tabSwitches, setTabSwitches] = useState(0);
@@ -207,6 +242,8 @@ export default function TakeAssessmentPage({
   // Add a proctoring violation and sync telemetry
   const recordViolation = useCallback(
     (type: string, details: string) => {
+      if (assessmentMode === "non_proctored") return;
+
       if (type === "tab_switch" && proctoring?.detectTabSwitch !== false) {
         setTabSwitches((count) => count + 1);
       }
@@ -219,11 +256,13 @@ export default function TakeAssessmentPage({
       setViolations(updated);
       violationsRef.current = updated;
 
+      const isManual = assessmentMode === "proctored_manual" || submissionPolicy === "manual" || proctoring?.autoSubmitOnViolation === false;
+
       // Temporary visual toast
       setWarningToast({
         id: Date.now(),
         message: type === "multiple_faces_detected"
-          ? `Warning ${updated.filter(event => event.type === "multiple_faces_detected").length}/${MAX_FACE_WARNINGS}: ${details} The test will end at warning ${MAX_FACE_WARNINGS}.`
+          ? `Warning ${updated.filter(event => event.type === "multiple_faces_detected").length}/${MAX_FACE_WARNINGS}: ${details}${isManual ? " (Violations logged with provisional penalty)" : ` The test will end at warning ${MAX_FACE_WARNINGS}.`}`
           : details,
         type: type === "tab_switch" ? "alert" : "warning",
       });
@@ -242,13 +281,31 @@ export default function TakeAssessmentPage({
         };
       });
 
-      studentAssessmentsAPI.saveProgress(id, {
-        responses: formattedResponses,
-        timeSpentSeconds: Math.floor((Date.now() - startedAt.getTime()) / 1000),
-        violations: updated,
-      }).catch(() => {});
+      if (typeof studentAssessmentsAPI.recordViolation === "function") {
+        studentAssessmentsAPI.recordViolation(id, {
+          type,
+          details,
+          timestamp: newV.timestamp,
+        }).then((res: any) => {
+          if (res?.data?.provisionalPenalty !== undefined) {
+            setProvisionalPenalty(res.data.provisionalPenalty);
+          }
+        }).catch(() => {
+          studentAssessmentsAPI.saveProgress(id, {
+            responses: formattedResponses,
+            timeSpentSeconds: Math.floor((Date.now() - startedAt.getTime()) / 1000),
+            violations: updated,
+          }).catch(() => {});
+        });
+      } else {
+        studentAssessmentsAPI.saveProgress(id, {
+          responses: formattedResponses,
+          timeSpentSeconds: Math.floor((Date.now() - startedAt.getTime()) / 1000),
+          violations: updated,
+        }).catch(() => {});
+      }
     },
-    [id, questions, startedAt, proctoring?.detectTabSwitch]
+    [id, questions, startedAt, proctoring?.detectTabSwitch, assessmentMode, submissionPolicy, proctoring?.autoSubmitOnViolation]
   );
 
   // Start the attempt only after the candidate enters fullscreen from the secure gate.
@@ -273,12 +330,24 @@ export default function TakeAssessmentPage({
       if (data.code) setAssessmentCode(data.code);
       if (data.title) setAssessmentTitle(data.title);
 
-      const start = new Date(data.startedAt || new Date());
+      const parseUtcDate = (val: string | Date | undefined) => {
+        if (!val) return new Date();
+        if (val instanceof Date) return val;
+        let str = String(val).trim();
+        if (!str.endsWith("Z") && !/[+-]\d{2}(:\d{2})?$/.test(str)) {
+          str = str.replace(" ", "T") + "Z";
+        }
+        const d = new Date(str);
+        return isNaN(d.getTime()) ? new Date() : d;
+      };
+
+      const start = parseUtcDate(data.startedAt);
       setStartedAt(start);
 
       const totalSecs = (data.durationMinutes || 45) * 60;
-      const elapsedSecs = Math.floor((Date.now() - start.getTime()) / 1000);
-      setTimeLeftSeconds(Math.max(0, totalSecs - elapsedSecs));
+      const elapsedSecs = Math.max(0, Math.floor((Date.now() - start.getTime()) / 1000));
+      const remainingSecs = totalSecs - elapsedSecs;
+      setTimeLeftSeconds(remainingSecs > 0 ? remainingSecs : 0);
 
       if (data.proctoring?.maxTabSwitches) {
         setMaxTabSwitches(data.proctoring.maxTabSwitches);
@@ -343,6 +412,7 @@ export default function TakeAssessmentPage({
   // 3. Submit Attempt Handler
   const submitExam = useCallback(
     async (isAuto = false) => {
+      if (isUnloadingRef.current) return;
       if (isSubmitting || submissionRequestedRef.current || submitStartedRef.current) return;
       submissionRequestedRef.current = true;
       submitStartedRef.current = true;
@@ -391,6 +461,8 @@ export default function TakeAssessmentPage({
         const message = Array.isArray(responseMessage) ? responseMessage.join(" ") : responseMessage;
         setSubmitError(message || "We could not confirm your submission. Your saved answers are still here; please retry submission.");
         setIsSubmitting(false);
+        submissionRequestedRef.current = false;
+        submitStartedRef.current = false;
         return;
       }
       stopCamera();
@@ -421,12 +493,15 @@ export default function TakeAssessmentPage({
       setFaceWarningCount(faceWarningsRef.current);
       recordViolation(issue, details);
       const warningNumber = faceWarningsRef.current;
-      const warningText = warningNumber === 4
+      const isManual = assessmentMode === "proctored_manual" || submissionPolicy === "manual" || proctoring?.autoSubmitOnViolation === false;
+      const warningText = !isManual && warningNumber === 4
         ? `Face warning 4/5: ${details} One more warning will automatically submit your assessment.`
-        : `Face warning ${warningNumber}/5: ${details}`;
+        : isManual
+          ? `Face warning ${warningNumber}: ${details} (Recorded with provisional marks deduction)`
+          : `Face warning ${warningNumber}/5: ${details}`;
       setWarningToast({ id: Date.now(), message: warningText, type: warningNumber >= 4 ? "alert" : "warning" });
       setFaceMonitorStatus(details);
-      if (warningNumber >= 5 && proctoring?.autoSubmitOnViolation !== false) {
+      if (warningNumber >= 5 && !isManual && proctoring?.autoSubmitOnViolation !== false) {
         setIsAutoSubmitting(true);
         setWarningToast({ id: Date.now(), message: "Five face-verification warnings reached. Your assessment is being submitted now.", type: "alert" });
         void submitExam(true);
@@ -518,6 +593,15 @@ export default function TakeAssessmentPage({
           windowHeight: window.innerHeight,
           scrollX: window.scrollX,
           scrollY: window.scrollY,
+          onclone: (clonedDoc) => {
+            clonedDoc.querySelectorAll("style").forEach((style) => {
+              if (style.innerHTML && (style.innerHTML.includes("oklab") || style.innerHTML.includes("oklch"))) {
+                style.innerHTML = style.innerHTML
+                  .replace(/oklab\([^)]+\)/g, "#000000")
+                  .replace(/oklch\([^)]+\)/g, "#000000");
+              }
+            });
+          },
         });
         if (cancelled) return;
         const image = canvas.toDataURL("image/jpeg", 0.62);
@@ -571,7 +655,7 @@ export default function TakeAssessmentPage({
 
   // 4. Countdown Clock
   useEffect(() => {
-    if (isLoading || isSubmitting) return;
+    if (isLoading || isSubmitting || isUnloadingRef.current || loadedAssessmentId !== id) return;
     if (timeLeftSeconds <= 0) {
       void submitExam(true);
       return;
@@ -589,7 +673,7 @@ export default function TakeAssessmentPage({
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [isLoading, isSubmitting, submitExam, timeLeftSeconds]);
+  }, [isLoading, isSubmitting, submitExam, timeLeftSeconds, loadedAssessmentId, id]);
 
   // 5. Autosave Progress Interval (Every 15 Seconds)
   useEffect(() => {
@@ -856,18 +940,23 @@ export default function TakeAssessmentPage({
 
   return (
     <SafeExamBrowser
-      isEnabled={!isSubmitting}
-      requireFullscreen={proctoring?.enforceFullscreen !== false}
-      detectTabSwitch={proctoring?.detectTabSwitch !== false}
-      blockCopyPaste={proctoring?.blockCopyPaste !== false}
-      monitorViolations={loadedAssessmentId === id}
-      autoSubmitOnViolation={proctoring?.autoSubmitOnViolation !== false}
+      isEnabled={!isSubmitting && assessmentMode !== "non_proctored"}
+      requireFullscreen={assessmentMode !== "non_proctored" && proctoring?.enforceFullscreen !== false}
+      detectTabSwitch={assessmentMode !== "non_proctored" && proctoring?.detectTabSwitch !== false}
+      blockCopyPaste={assessmentMode !== "non_proctored" && proctoring?.blockCopyPaste !== false}
+      monitorViolations={loadedAssessmentId === id && assessmentMode !== "non_proctored"}
+      autoSubmitOnViolation={assessmentMode !== "proctored_manual" && submissionPolicy !== "manual" && proctoring?.autoSubmitOnViolation !== false}
       onFullscreenEntered={beginAssessmentAfterFullscreen}
       maxWarnings={proctoring?.maxTabSwitches ?? maxTabSwitches}
-      onTerminate={() => submitExam(true)}
+      onTerminate={() => {
+        if (isUnloadingRef.current) return;
+        if (assessmentMode !== "proctored_manual" && submissionPolicy !== "manual") {
+          submitExam(true);
+        }
+      }}
       onViolation={recordViolation}
     >
-      <div ref={examPageRef} data-assessment-page-capture className={`h-dvh overflow-hidden bg-background text-foreground font-sans flex flex-col relative [touch-action:pan-x_pan-y_pinch-zoom] ${proctoring?.blockCopyPaste !== false ? "select-none" : ""}`}>
+      <div ref={examPageRef} data-assessment-page-capture className={`h-dvh overflow-hidden bg-background text-foreground font-sans flex flex-col relative [touch-action:pan-x_pan-y_pinch-zoom] ${proctoring?.blockCopyPaste !== false && assessmentMode !== "non_proctored" ? "select-none" : ""}`}>
       {/* Top Test Header Bar */}
       <header className="h-16 shrink-0 border-b border-border bg-card/95 backdrop-blur-xl px-4 sm:px-6 flex items-center justify-between sticky top-0 z-30 shadow-sm">
         <div className="flex items-center gap-3">
@@ -909,8 +998,33 @@ export default function TakeAssessmentPage({
           </div>
         </div>
 
-        {/* Center: Live Countdown Clock */}
+        {/* Center: Live Countdown Clock & Status */}
         <div className="flex items-center gap-2 sm:gap-3">
+          {/* Assessment Mode Badge */}
+          <span
+            className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold uppercase tracking-wider border ${
+              assessmentMode === "non_proctored"
+                ? "bg-slate-100 text-slate-700 border-slate-200"
+                : assessmentMode === "proctored_manual"
+                  ? "bg-amber-50 text-amber-700 border-amber-200"
+                  : "bg-emerald-50 text-emerald-700 border-emerald-200"
+            }`}
+          >
+            {assessmentMode === "non_proctored"
+              ? "Non-Proctored"
+              : assessmentMode === "proctored_manual"
+                ? "Manual Submission"
+                : "Proctored Standard"}
+          </span>
+
+          {/* Provisional Penalty Badge */}
+          {proctoring?.penaltiesEnabled && provisionalPenalty > 0 && proctoring?.showStudentViolationLogs !== false && (
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold" title="Provisional marks deduction based on recorded violations">
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
+              <span>Deduction: -{provisionalPenalty} pts</span>
+            </div>
+          )}
+
           <div
             className={`flex items-center gap-2 px-3 sm:px-4 py-1.5 rounded-md border text-xs sm:text-sm font-mono font-bold transition-all ${
               isTimeCritical
@@ -923,6 +1037,7 @@ export default function TakeAssessmentPage({
           </div>
 
           {/* Fullscreen Button */}
+<<<<<<< Updated upstream
           <button
             onClick={toggleFullscreen}
             className="hidden sm:flex items-center justify-center p-2 rounded-md border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors"
@@ -931,9 +1046,20 @@ export default function TakeAssessmentPage({
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
+=======
+          {assessmentMode !== "non_proctored" && (
+            <button
+              onClick={toggleFullscreen}
+              className="hidden sm:flex items-center justify-center p-2 rounded-md border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors"
+              title={isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen"}
+            >
+              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
+          )}
+>>>>>>> Stashed changes
 
           {/* Tab Switch Strike Counter */}
-          {proctoring?.detectTabSwitch !== false && tabSwitches > 0 && (
+          {assessmentMode !== "non_proctored" && proctoring?.detectTabSwitch !== false && tabSwitches > 0 && (
             <div className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold">
               <ShieldAlert className="w-3.5 h-3.5" />
               <span>{tabSwitches}/{maxTabSwitches}</span>
@@ -1302,8 +1428,14 @@ export default function TakeAssessmentPage({
                 <Send className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-lg font-bold text-foreground">Submit Assessment?</h3>
-                <p className="text-xs text-muted-foreground">Once submitted, your answers will be finalized for evaluation.</p>
+                <h3 className="text-lg font-bold text-foreground">
+                  {assessmentMode === "proctored_manual" ? "Finalize & Submit Assessment" : "Submit Assessment?"}
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  {assessmentMode === "proctored_manual"
+                    ? "In Manual Submission mode, your attempt is only finalized upon this explicit confirmation."
+                    : "Once submitted, your answers will be finalized for evaluation."}
+                </p>
               </div>
             </div>
 
@@ -1322,10 +1454,46 @@ export default function TakeAssessmentPage({
               </div>
             </div>
 
-            {violations.length > 0 && (
-              <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-[11px] text-amber-400 flex items-center gap-2">
-                <ShieldAlert className="w-4 h-4 shrink-0" />
-                <span>Notice: {violations.length} proctoring event(s) logged and submitted with attempt.</span>
+            {/* Assessment Mode & Proctoring Status */}
+            {assessmentMode === "non_proctored" ? (
+              <div className="p-3 bg-muted/50 border border-border rounded-xl text-xs text-muted-foreground flex items-center gap-2">
+                <Info className="w-4 h-4 shrink-0 text-primary" />
+                <span>Non-Proctored Assessment: No proctoring penalties apply.</span>
+              </div>
+            ) : (
+              <div className="p-3.5 bg-background/80 border border-border rounded-2xl space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground font-medium flex items-center gap-1.5">
+                    <ShieldAlert className="w-4 h-4 text-amber-400" />
+                    Proctoring Violations Logged:
+                  </span>
+                  <span className="font-mono font-bold text-foreground">{violations.length}</span>
+                </div>
+                {provisionalPenalty > 0 ? (
+                  <div className="flex items-center justify-between pt-1 border-t border-border/50 text-rose-400 font-semibold">
+                    <span>Provisional Penalty Deduction:</span>
+                    <span className="font-mono">-{provisionalPenalty} pts</span>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between pt-1 border-t border-border/50 text-emerald-400 font-medium">
+                    <span>Provisional Penalty:</span>
+                    <span className="font-mono">0 pts deduction</span>
+                  </div>
+                )}
+                <p className="text-[10px] text-muted-foreground">
+                  Final score is calculated server-side as <span className="font-mono">max(0, Raw Score - Penalty)</span>.
+                </p>
+              </div>
+            )}
+
+            {submitError && (
+              <div className="p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl text-xs text-rose-400 space-y-1">
+                <div className="font-semibold flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  Submission Failed
+                </div>
+                <p>{submitError}</p>
+                <p className="text-[10px] text-muted-foreground">Your responses are safely auto-saved. Please retry submission.</p>
               </div>
             )}
 
@@ -1344,8 +1512,16 @@ export default function TakeAssessmentPage({
                 onClick={() => submitExam(false)}
                 className="inline-flex items-center gap-2 px-6 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold rounded-xl transition-all shadow-md shadow-primary/20 disabled:opacity-50"
               >
-                {isSubmitting ? <Spinner className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                Yes, Submit Now
+                {isSubmitting ? (
+                  <Spinner className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+                {submitError
+                  ? "Retry Submission"
+                  : assessmentMode === "proctored_manual"
+                  ? "Confirm & Finalize Submission"
+                  : "Yes, Submit Now"}
               </button>
             </div>
           </div>

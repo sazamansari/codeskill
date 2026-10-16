@@ -40,6 +40,7 @@ export default function AssessmentBriefingPage({
 
   const [data, setData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [agreedToRules, setAgreedToRules] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
@@ -118,6 +119,7 @@ export default function AssessmentBriefingPage({
   useEffect(() => {
     const fetchOverview = async () => {
       setIsLoading(true);
+      setOverviewError(null);
       try {
         const res = await studentAssessmentsAPI.getOverview(id);
         const nextData = res.data as {
@@ -134,8 +136,14 @@ export default function AssessmentBriefingPage({
         ) {
           router.replace(`/assessments/${id}/result`);
         }
-      } catch (err) {
+      } catch (err: any) {
         console.error("Failed to load assessment overview:", err);
+        const msg =
+          err?.response?.data?.error?.message ||
+          err?.response?.data?.message ||
+          err?.message ||
+          "This assessment does not exist or you may not have permission to view it.";
+        setOverviewError(msg);
       } finally {
         setIsLoading(false);
       }
@@ -209,11 +217,13 @@ export default function AssessmentBriefingPage({
   if (!assessment) {
     return (
       <div className="flex-1 min-h-screen bg-background flex items-center justify-center font-sans p-6">
-        <div className="text-center space-y-4 max-w-sm">
+        <div className="text-center space-y-4 max-w-md">
           <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto" />
-          <h2 className="text-lg font-bold text-foreground">Assessment Not Found</h2>
-          <p className="text-xs text-muted-foreground">
-            This assessment does not exist or you may not have permission to view it.
+          <h2 className="text-lg font-bold text-foreground">
+            {overviewError ? "Access Restricted" : "Assessment Not Found"}
+          </h2>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            {overviewError || "This assessment does not exist or you may not have permission to view it."}
           </p>
           <Link
             href="/assessments"

@@ -8,6 +8,7 @@ import {
   ForbiddenException,
   Optional,
   ServiceUnavailableException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, Not } from 'typeorm';
@@ -35,7 +36,7 @@ function codingTestCases(question: Question): Array<{ id: string | number; input
 }
 
 @Injectable()
-export class AssessmentsService {
+export class AssessmentsService implements OnModuleInit {
   private readonly logger = new Logger(AssessmentsService.name);
   constructor(
     @InjectRepository(Assessment)
@@ -53,6 +54,27 @@ export class AssessmentsService {
     private readonly s3Service?: S3Service,
     @Optional() @InjectQueue('submissions') private readonly codeQueue?: Queue,
   ) {}
+
+  async onModuleInit(): Promise<void> {
+    try {
+      await this.assessmentRepo.query(`
+        ALTER TABLE "assessments"
+          ADD COLUMN IF NOT EXISTS "mode" varchar(50) NOT NULL DEFAULT 'proctored_standard',
+          ADD COLUMN IF NOT EXISTS "submissionPolicy" varchar(50) NOT NULL DEFAULT 'auto';
+
+        ALTER TABLE "assessment_attempts"
+          ADD COLUMN IF NOT EXISTS "rawScore" double precision NOT NULL DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS "proctoringPenalty" double precision NOT NULL DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS "mode" varchar(50) DEFAULT NULL,
+          ADD COLUMN IF NOT EXISTS "submissionPolicy" varchar(50) DEFAULT NULL,
+          ADD COLUMN IF NOT EXISTS "captures" jsonb NOT NULL DEFAULT '[]'::jsonb;
+      `);
+    } catch (err) {
+      this.logger.warn(
+        `Assessment proctoring schema initialization note: ${err instanceof Error ? err.message : err}`,
+      );
+    }
+  }
 
   private shuffleList<T>(items: T[]): T[] {
     const next = [...items];
@@ -394,6 +416,38 @@ export class AssessmentsService {
       throw new BadRequestException('Assessment end time must be later than its start time.');
     }
 
+    const mode = dto.mode || (dto.proctoring?.enabled === false ? 'non_proctored' : 'proctored_standard');
+    const submissionPolicy = dto.submissionPolicy || (mode === 'proctored_manual' ? 'manual' : 'auto');
+
+    const resolvedProctoring = {
+      enabled: mode !== 'non_proctored',
+      useCamera: mode !== 'non_proctored' ? (dto.proctoring?.useCamera ?? true) : false,
+      enforceFullscreen: mode !== 'non_proctored' ? (dto.proctoring?.enforceFullscreen ?? true) : false,
+      blockCopyPaste: mode !== 'non_proctored' ? (dto.proctoring?.blockCopyPaste ?? true) : false,
+      detectTabSwitch: mode !== 'non_proctored' ? (dto.proctoring?.detectTabSwitch ?? true) : false,
+      maxTabSwitches:
+        mode === 'proctored_manual'
+          ? (dto.proctoring?.maxTabSwitches ?? 5)
+          : mode === 'non_proctored'
+            ? 0
+            : (dto.proctoring?.maxTabSwitches ?? 3),
+      autoSubmitOnViolation:
+        mode === 'proctored_manual' || mode === 'non_proctored'
+          ? false
+          : (dto.proctoring?.autoSubmitOnViolation ?? true),
+      penaltiesEnabled:
+        mode === 'non_proctored'
+          ? false
+          : (dto.proctoring?.penaltiesEnabled ?? (mode === 'proctored_manual')),
+      deductionPerViolation:
+        mode === 'non_proctored' ? 0 : (dto.proctoring?.deductionPerViolation ?? 1),
+      violationPenalties:
+        mode === 'non_proctored' ? {} : (dto.proctoring?.violationPenalties ?? {}),
+      maxPenaltyCap:
+        mode === 'non_proctored' ? 0 : (dto.proctoring?.maxPenaltyCap ?? 0),
+      showStudentViolationLogs: dto.proctoring?.showStudentViolationLogs ?? true,
+    };
+
     const assessment = this.assessmentRepo.create({
       title: dto.title.trim(),
       code,
@@ -420,14 +474,9 @@ export class AssessmentsService {
       allowReview: dto.allowReview ?? true,
       allowedAttempts:
         dto.allowedAttempts !== undefined ? Number(dto.allowedAttempts) : 1,
-      proctoring: dto.proctoring || {
-        useCamera: true,
-        enforceFullscreen: true,
-        blockCopyPaste: true,
-        detectTabSwitch: true,
-        maxTabSwitches: 3,
-        autoSubmitOnViolation: true,
-      },
+      mode,
+      submissionPolicy,
+      proctoring: resolvedProctoring,
       instructions: dto.instructions || [
         'Ensure a stable internet connection throughout the test duration.',
         'Fullscreen mode is strictly enforced. Leaving fullscreen or switching tabs will be recorded.',
@@ -605,11 +654,48 @@ export class AssessmentsService {
       assessment.created_by_id = adminUser.id || adminUser._id;
     }
 
+    if (dto.mode !== undefined) {
+      assessment.mode = dto.mode;
+      if (dto.mode === 'non_proctored') {
+        assessment.submissionPolicy = 'auto';
+        assessment.proctoring = {
+          ...assessment.proctoring,
+          enabled: false,
+          useCamera: false,
+          enforceFullscreen: false,
+          blockCopyPaste: false,
+          detectTabSwitch: false,
+          penaltiesEnabled: false,
+        };
+      } else if (dto.mode === 'proctored_manual') {
+        assessment.submissionPolicy = 'manual';
+        assessment.proctoring = {
+          ...assessment.proctoring,
+          enabled: true,
+          autoSubmitOnViolation: false,
+        };
+      } else if (dto.mode === 'proctored_standard') {
+        assessment.submissionPolicy = 'auto';
+        assessment.proctoring = {
+          ...assessment.proctoring,
+          enabled: true,
+          autoSubmitOnViolation: true,
+        };
+      }
+    }
+
+    if (dto.submissionPolicy !== undefined) {
+      assessment.submissionPolicy = dto.submissionPolicy;
+    }
+
     if (dto.proctoring) {
       assessment.proctoring = {
         ...assessment.proctoring,
         ...dto.proctoring,
       };
+      if (assessment.mode === 'proctored_manual') {
+        assessment.proctoring.autoSubmitOnViolation = false;
+      }
     }
 
     if (dto.sections !== undefined && Array.isArray(dto.sections)) {
@@ -770,21 +856,34 @@ export class AssessmentsService {
             ? submitted.some((s) => s.passed)
             : best?.passed || false;
 
+        const bestPenalty = best?.proctoringPenalty ?? 0;
+        const bestRaw = best?.rawScore ?? maxScore;
+
         return {
           ...best,
           _id: best?.id,
           candidateVerification: (best as any)?.candidateVerification || null,
           attemptNumber: studentAttempts.length,
           totalAttempts: studentAttempts.length,
+          rawScore: bestRaw,
+          proctoringPenalty: bestPenalty,
           score: maxScore,
           highestScore: maxScore,
           passed: hasPassed,
+          mode: best?.mode || assessment.mode,
+          submissionPolicy: best?.submissionPolicy || assessment.submissionPolicy,
+          penaltiesApplied: bestPenalty > 0,
           allAttempts: studentAttempts
             .sort((a, b) => (a.attemptNumber || 0) - (b.attemptNumber || 0))
             .map((a, idx) => ({
               _id: a.id,
               attemptNumber: a.attemptNumber || idx + 1,
               score: a.score ?? 0,
+              rawScore: a.rawScore ?? a.score ?? 0,
+              proctoringPenalty: a.proctoringPenalty ?? 0,
+              mode: a.mode || assessment.mode,
+              submissionPolicy: a.submissionPolicy || assessment.submissionPolicy,
+              penaltiesApplied: (a.proctoringPenalty ?? 0) > 0,
               maxScore: a.maxScore || assessment.totalMarks || 100,
               status: a.status,
               percentage: a.percentage ?? 0,
@@ -825,6 +924,9 @@ export class AssessmentsService {
         _id: assessment.id,
         title: assessment.title,
         code: assessment.code,
+        mode: assessment.mode || 'proctored_standard',
+        submissionPolicy: assessment.submissionPolicy || 'auto',
+        proctoring: assessment.proctoring,
         totalMarks: assessment.totalMarks || 100,
         passingMarks: assessment.passingMarks || 40,
         allowedAttempts:
@@ -877,14 +979,23 @@ export class AssessmentsService {
     studentUser: any,
     profileContext?: { batch: string; dept: string; studentProfile: any },
   ) {
-    const profile = profileContext?.studentProfile || studentUser.studentProfile || {};
+    const role = String(studentUser?.role || '').toLowerCase().trim();
+    if (
+      ['admin', 'super_admin', 'superadmin', 'teacher', 'instructor', 'faculty', 'coordinator'].includes(role) ||
+      assessment.created_by_id === studentUser?.id ||
+      (assessment as any).createdBy?.id === studentUser?.id
+    ) {
+      return true;
+    }
+
+    const profile = profileContext?.studentProfile || studentUser?.studentProfile || {};
     const batch = profileContext?.batch ?? profile.batch ?? '';
     const dept = profileContext?.dept ?? profile.department ?? '';
-    const studentKeys = [studentUser.id, studentUser._id, studentUser.uid]
+    const studentKeys = [studentUser?.id, studentUser?._id, studentUser?.uid]
       .filter(Boolean)
       .map(String);
     const matches = (targets: string[] | undefined, value: string) =>
-      !targets?.length || (!!value && targets.includes(String(value)));
+      !targets?.length || (!!value && targets.map(String).includes(String(value)));
     const group = String(profile.group || '')
       .trim()
       .replace(/^group[\s_-]*/i, '')
@@ -1100,6 +1211,9 @@ export class AssessmentsService {
         code: assessment.code,
         description: assessment.description,
         type: assessment.type,
+        category: assessment.category,
+        mode: assessment.mode || 'proctored_standard',
+        submissionPolicy: assessment.submissionPolicy || 'auto',
         status: assessment.status,
         startTime: assessment.startTime,
         endTime: assessment.endTime,
@@ -1119,6 +1233,10 @@ export class AssessmentsService {
           _id: latestAttempt.id,
           status: latestAttempt.status,
           score: latestAttempt.score,
+          rawScore: latestAttempt.rawScore ?? latestAttempt.score,
+          proctoringPenalty: latestAttempt.proctoringPenalty ?? 0,
+          mode: latestAttempt.mode || assessment.mode,
+          submissionPolicy: latestAttempt.submissionPolicy || assessment.submissionPolicy,
           percentage: latestAttempt.percentage,
           passed: latestAttempt.passed,
           startedAt: latestAttempt.startedAt,
@@ -1227,6 +1345,10 @@ export class AssessmentsService {
         highestScore: highestPreviousScore,
         questionOrder: orderedIds,
         maxScore: assessment.totalMarks,
+        mode: assessment.mode || 'proctored_standard',
+        submissionPolicy: assessment.submissionPolicy || 'auto',
+        rawScore: 0,
+        proctoringPenalty: 0,
         responses: orderedIds.map((qId) => ({
           questionId: qId,
           optionOrder: assessment.shuffleOptions
@@ -1301,11 +1423,14 @@ export class AssessmentsService {
       success: true,
       attemptId: attempt.id,
       _id: attempt.id,
-      startedAt: attempt.startedAt,
+      startedAt: attempt.startedAt ? new Date(attempt.startedAt).toISOString() : new Date().toISOString(),
       durationMinutes: assessment.durationMinutes,
+      mode: assessment.mode || 'proctored_standard',
+      submissionPolicy: assessment.submissionPolicy || 'auto',
       proctoring: assessment.proctoring,
       questions: sanitizedQuestions,
       savedResponses: attempt.responses,
+      violations: attempt.violations || [],
     };
   }
 
@@ -1529,6 +1654,72 @@ export class AssessmentsService {
       if (heartbeat) clearInterval(heartbeat);
       await this.admission.release(userId, reservation, owner);
     }
+  }
+
+  calculateProctoringPenalty(
+    assessment: Assessment,
+    violations: any[],
+  ): {
+    penaltySum: number;
+    applicablePenalty: number;
+    violationsCount: number;
+    deductionsBreakdown: Record<string, { count: number; deduction: number }>;
+  } {
+    if (
+      assessment.mode === 'non_proctored' ||
+      !assessment.proctoring?.penaltiesEnabled
+    ) {
+      return {
+        penaltySum: 0,
+        applicablePenalty: 0,
+        violationsCount: Array.isArray(violations) ? violations.length : 0,
+        deductionsBreakdown: {},
+      };
+    }
+
+    const defaultDeduction =
+      Number(assessment.proctoring?.deductionPerViolation) || 1;
+    const violationPenalties = assessment.proctoring?.violationPenalties || {};
+    const maxPenaltyCap = Number(assessment.proctoring?.maxPenaltyCap) || 0;
+
+    const seenEvents = new Set<string>();
+    const deductionsBreakdown: Record<
+      string,
+      { count: number; deduction: number }
+    > = {};
+    let penaltySum = 0;
+    let acceptedViolationsCount = 0;
+
+    for (const v of violations || []) {
+      if (!v || !v.type) continue;
+      const timeSec = v.timestamp
+        ? Math.floor(new Date(v.timestamp).getTime() / 1000)
+        : 0;
+      const dedupeKey = `${v.type}_${timeSec}`;
+      if (seenEvents.has(dedupeKey)) continue;
+      seenEvents.add(dedupeKey);
+
+      acceptedViolationsCount++;
+      const deduction = Number(violationPenalties[v.type] ?? defaultDeduction);
+      penaltySum += deduction;
+
+      if (!deductionsBreakdown[v.type]) {
+        deductionsBreakdown[v.type] = { count: 0, deduction: 0 };
+      }
+      deductionsBreakdown[v.type].count++;
+      deductionsBreakdown[v.type].deduction += deduction;
+    }
+
+    penaltySum = Math.round(penaltySum * 100) / 100;
+    const applicablePenalty =
+      maxPenaltyCap > 0 ? Math.min(maxPenaltyCap, penaltySum) : penaltySum;
+
+    return {
+      penaltySum,
+      applicablePenalty: Math.round(applicablePenalty * 100) / 100,
+      violationsCount: acceptedViolationsCount,
+      deductionsBreakdown,
+    };
   }
 
   private async evaluateAttempt(
@@ -1784,10 +1975,50 @@ export class AssessmentsService {
     }
 
     const maxScore = assessment.totalMarks || 1;
-    const finalScore = Math.min(
+    const rawScore = Math.min(
       maxScore,
       Math.max(0, Math.round(totalScore * 100) / 100),
     );
+
+    const existingViolations = Array.isArray(attempt.violations)
+      ? attempt.violations
+      : [];
+    const incomingViolations = (dto.violations || []).map((v: any) => ({
+      type: v.type,
+      timestamp: v.timestamp ? new Date(v.timestamp) : new Date(),
+      details: v.details || '',
+      evidenceUrl: v.evidenceUrl || '',
+      metadata: v.metadata || {},
+      warningIndex: v.warningIndex,
+      marksDeduction: v.marksDeduction,
+      accepted: v.accepted ?? true,
+    }));
+
+    const combinedViolations: any[] = [...existingViolations];
+    const seenEvents = new Set(
+      existingViolations.map(
+        (v: any) =>
+          `${v.type}_${v.timestamp ? Math.floor(new Date(v.timestamp).getTime() / 1000) : 0}`,
+      ),
+    );
+    for (const v of incomingViolations) {
+      const key = `${v.type}_${v.timestamp ? Math.floor(new Date(v.timestamp).getTime() / 1000) : 0}`;
+      if (!seenEvents.has(key)) {
+        seenEvents.add(key);
+        combinedViolations.push(v);
+      }
+    }
+
+    const penaltyCalc = this.calculateProctoringPenalty(
+      assessment,
+      combinedViolations,
+    );
+    const proctoringPenalty = penaltyCalc.applicablePenalty;
+    const finalScore = Math.max(
+      0,
+      Math.round((rawScore - proctoringPenalty) * 100) / 100,
+    );
+
     const percentage = Math.round((finalScore / maxScore) * 1000) / 10;
     const passed = finalScore >= (assessment.passingMarks || 0);
     const accuracy =
@@ -1795,18 +2026,10 @@ export class AssessmentsService {
         ? Math.round((totalCorrect / totalAttempted) * 100)
         : 0;
 
-    const violations = (dto.violations || []).map((v: any) => ({
-      type: v.type,
-      timestamp: v.timestamp ? new Date(v.timestamp) : new Date(),
-      details: v.details || '',
-      evidenceUrl: v.evidenceUrl || '',
-      metadata: v.metadata || {},
-      warningIndex: v.warningIndex,
-    }));
-    const tabSwitches = violations.filter(
+    const tabSwitches = combinedViolations.filter(
       (v) => v.type === 'tab_switch',
     ).length;
-    const fullscreenExits = violations.filter(
+    const fullscreenExits = combinedViolations.filter(
       (v) => v.type === 'fullscreen_exit',
     ).length;
 
@@ -1832,6 +2055,8 @@ export class AssessmentsService {
     attempt.submittedAt = now;
     attempt.timeSpentSeconds = dto.timeSpentSeconds || 0;
     attempt.responses = evaluatedResponses;
+    attempt.rawScore = rawScore;
+    attempt.proctoringPenalty = proctoringPenalty;
     attempt.score = finalScore;
     attempt.highestScore = finalHighestScore;
     attempt.maxScore = maxScore;
@@ -1844,7 +2069,9 @@ export class AssessmentsService {
     attempt.accuracy = accuracy;
     attempt.tabSwitchCount = tabSwitches;
     attempt.fullscreenExitCount = fullscreenExits;
-    attempt.violations = violations;
+    attempt.violations = combinedViolations;
+    attempt.mode = assessment.mode || 'proctored_standard';
+    attempt.submissionPolicy = assessment.submissionPolicy || 'auto';
 
     await this.attemptRepo.save(attempt);
 
@@ -1853,6 +2080,8 @@ export class AssessmentsService {
       assessmentId: assessment.id,
       attemptId: attempt.id,
       studentId,
+      rawScore,
+      proctoringPenalty,
       score: finalScore,
       percentage,
       passed: attempt.passed,
@@ -1864,6 +2093,8 @@ export class AssessmentsService {
       message: 'Assessment submitted successfully.',
       result: {
         score: finalScore,
+        rawScore,
+        proctoringPenalty,
         highestScore: finalHighestScore,
         maxScore,
         percentage,
@@ -1876,6 +2107,9 @@ export class AssessmentsService {
         submittedAt: attempt.submittedAt,
         timeSpentSeconds: attempt.timeSpentSeconds,
         tabSwitchCount: tabSwitches,
+        mode: attempt.mode,
+        submissionPolicy: attempt.submissionPolicy,
+        violationsCount: combinedViolations.length,
       },
     };
   }
@@ -1987,6 +2221,9 @@ export class AssessmentsService {
       assessment: {
         title: assessment.title,
         code: assessment.code,
+        mode: assessment.mode || 'proctored_standard',
+        submissionPolicy: assessment.submissionPolicy || 'auto',
+        proctoring: assessment.proctoring,
         totalMarks: assessment.totalMarks,
         passingMarks: assessment.passingMarks,
         allowReview: assessment.allowReview,
@@ -1998,6 +2235,10 @@ export class AssessmentsService {
       attempt: {
         _id: attempt.id,
         score: attempt.score,
+        rawScore: attempt.rawScore ?? attempt.score,
+        proctoringPenalty: attempt.proctoringPenalty ?? 0,
+        mode: attempt.mode || assessment.mode,
+        submissionPolicy: attempt.submissionPolicy || assessment.submissionPolicy,
         maxScore: attempt.maxScore,
         percentage: attempt.percentage,
         passed: attempt.passed,
@@ -2010,6 +2251,10 @@ export class AssessmentsService {
         startedAt: attempt.startedAt,
         submittedAt: attempt.submittedAt,
         tabSwitchCount: attempt.tabSwitchCount,
+        violations:
+          assessment.proctoring?.showStudentViolationLogs !== false
+            ? attempt.violations || []
+            : undefined,
       },
       topicBreakdown,
       reviewQuestions: assessment.allowReview ? reviewQuestions : [],
@@ -2090,6 +2335,15 @@ export class AssessmentsService {
     const existingViolations = Array.isArray(attempt.violations) ? attempt.violations : [];
     const warningIndex = existingViolations.length + 1;
 
+    const penaltyPerViolation =
+      assessment.mode === 'non_proctored' || !assessment.proctoring?.penaltiesEnabled
+        ? 0
+        : Number(
+            assessment.proctoring?.violationPenalties?.[dto.type] ??
+              assessment.proctoring?.deductionPerViolation ??
+              1,
+          );
+
     const newViolation = {
       type: dto.type,
       timestamp: dto.timestamp ? new Date(dto.timestamp) : new Date(),
@@ -2097,6 +2351,8 @@ export class AssessmentsService {
       evidenceUrl,
       metadata: dto.metadata || {},
       warningIndex,
+      marksDeduction: penaltyPerViolation,
+      accepted: true,
     };
 
     attempt.violations = [...existingViolations, newViolation];
@@ -2113,9 +2369,22 @@ export class AssessmentsService {
       'face_mismatch',
       'looking_away',
     ]);
-    const faceWarningCount = attempt.violations.filter((event: any) => faceWarningTypes.has(event.type)).length;
+    const faceWarningCount = attempt.violations.filter((event: any) =>
+      faceWarningTypes.has(event.type),
+    ).length;
     const warningLimit = 5;
-    const forceSubmit = faceWarningCount >= warningLimit;
+
+    const isManualMode =
+      assessment.mode === 'proctored_manual' ||
+      assessment.submissionPolicy === 'manual' ||
+      assessment.proctoring?.autoSubmitOnViolation === false;
+
+    const forceSubmit = isManualMode ? false : faceWarningCount >= warningLimit;
+
+    const penaltyCalc = this.calculateProctoringPenalty(
+      assessment,
+      attempt.violations,
+    );
 
     await this.attemptRepo.save(attempt);
 
@@ -2124,6 +2393,10 @@ export class AssessmentsService {
       warnings: faceWarningCount,
       warningLimit,
       forceSubmit,
+      provisionalPenalty: penaltyCalc.applicablePenalty,
+      totalViolations: attempt.violations.length,
+      mode: assessment.mode,
+      submissionPolicy: assessment.submissionPolicy,
       violation: newViolation,
     };
   }

@@ -118,14 +118,34 @@ export async function createAssessmentFaceReference(
 
 export function setAssessmentFaceReference(assessmentId: string, reference: AssessmentFaceReference) {
   references.set(assessmentId, reference);
+  if (typeof window !== "undefined") {
+    try {
+      sessionStorage.setItem(`codeskill_face_ref_${assessmentId}`, JSON.stringify(reference));
+    } catch {}
+  }
 }
 
 export function getAssessmentFaceReference(assessmentId: string) {
-  return references.get(assessmentId) || null;
+  let ref = references.get(assessmentId);
+  if (!ref && typeof window !== "undefined") {
+    try {
+      const stored = sessionStorage.getItem(`codeskill_face_ref_${assessmentId}`);
+      if (stored) {
+        ref = JSON.parse(stored);
+        if (ref) references.set(assessmentId, ref);
+      }
+    } catch {}
+  }
+  return ref || null;
 }
 
 export function clearAssessmentFaceReference(assessmentId: string) {
   references.delete(assessmentId);
+  if (typeof window !== "undefined") {
+    try {
+      sessionStorage.removeItem(`codeskill_face_ref_${assessmentId}`);
+    } catch {}
+  }
 }
 
 /** Detects face count and compares the live face embedding with the pre-exam selfie. */

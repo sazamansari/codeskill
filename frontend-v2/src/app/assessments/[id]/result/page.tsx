@@ -19,7 +19,8 @@ import {
   ShieldCheck,
   Share2,
   RotateCcw,
-  FileDown
+  FileDown,
+  ShieldAlert,
 } from "lucide-react";
 import { studentAssessmentsAPI } from "@/config/api";
 import { ContestReportDownloadButton } from "@/components/reports/ContestReportDownloadButton";
@@ -250,7 +251,7 @@ export default function AssessmentResultPage({
 
           <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div>
-              <div className="flex items-center gap-2 mb-2">
+              <div className="flex flex-wrap items-center gap-2 mb-2">
                 <span
                   className={`px-3 py-1 rounded text-xs font-bold uppercase tracking-wider inline-flex items-center gap-1.5 ${
                     attempt.passed
@@ -267,6 +268,13 @@ export default function AssessmentResultPage({
                       <XCircle className="w-4 h-4" /> NEEDS IMPROVEMENT
                     </>
                   )}
+                </span>
+                <span className="px-2.5 py-1 rounded text-xs font-medium border bg-muted/60 text-muted-foreground">
+                  {attempt.mode === "non_proctored"
+                    ? "Non-Proctored"
+                    : attempt.mode === "proctored_manual"
+                    ? "Proctored (Manual Submission)"
+                    : "Proctored (Standard)"}
                 </span>
                 <span className="text-xs font-mono text-muted-foreground font-semibold">
                   {assessment?.code}
@@ -292,6 +300,11 @@ export default function AssessmentResultPage({
                   / {attempt.maxScore}
                 </span>
               </div>
+              {Number(attempt.proctoringPenalty) > 0 && (
+                <div className="text-[11px] text-rose-500 font-semibold mt-1">
+                  Raw: {attempt.rawScore ?? attempt.score} | Penalty: -{attempt.proctoringPenalty}
+                </div>
+              )}
               <div className="text-xs font-bold text-primary mt-0.5">
                 {attempt.percentage}% Aggregate
               </div>
@@ -349,6 +362,70 @@ export default function AssessmentResultPage({
             </span>
           </div>
         </div>
+
+        {/* Proctoring & Integrity Summary */}
+        {attempt.mode !== "non_proctored" && assessment?.proctoring?.showStudentViolationLogs !== false && (
+          <div className="bg-card border border-border rounded-3xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-foreground uppercase tracking-wider flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-500" /> Proctoring & Integrity Summary
+              </h2>
+              <span className="text-xs font-mono text-muted-foreground px-2 py-0.5 rounded bg-muted">
+                Submission Policy: {attempt.submissionPolicy === "manual" ? "Manual Confirmation" : "Automatic"}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3.5 bg-muted/30 border border-border rounded-xl">
+                <span className="text-[11px] text-muted-foreground uppercase font-semibold">Total Violations</span>
+                <div className="text-xl font-bold font-mono text-foreground mt-0.5">
+                  {attempt.violations?.length || 0}
+                </div>
+              </div>
+              <div className="p-3.5 bg-muted/30 border border-border rounded-xl">
+                <span className="text-[11px] text-muted-foreground uppercase font-semibold">Raw Marks</span>
+                <div className="text-xl font-bold font-mono text-foreground mt-0.5">
+                  {attempt.rawScore ?? attempt.score} / {attempt.maxScore}
+                </div>
+              </div>
+              <div className="p-3.5 bg-muted/30 border border-border rounded-xl">
+                <span className="text-[11px] text-muted-foreground uppercase font-semibold">Proctoring Penalty Applied</span>
+                <div className="text-xl font-bold font-mono text-rose-500 mt-0.5">
+                  -{attempt.proctoringPenalty || 0} pts
+                </div>
+              </div>
+            </div>
+
+            {attempt.violations && attempt.violations.length > 0 ? (
+              <div className="space-y-2 pt-2">
+                <span className="text-xs font-semibold text-muted-foreground">Recorded Proctoring Events:</span>
+                <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
+                  {attempt.violations.map((v: any, i: number) => (
+                    <div key={i} className="flex items-center justify-between p-2.5 rounded-lg bg-muted/40 border border-border/70 text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+                        <span className="font-medium text-foreground capitalize">
+                          {v.type ? v.type.replace(/_/g, " ") : "Proctoring Event"}
+                        </span>
+                        {v.message && (
+                          <span className="text-muted-foreground text-[11px] hidden sm:inline">({v.message})</span>
+                        )}
+                      </div>
+                      <span className="text-[11px] font-mono text-muted-foreground">
+                        {v.timestamp ? new Date(v.timestamp).toLocaleTimeString() : `Event #${i + 1}`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-400 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>Zero proctoring violations recorded during your session. Clean assessment integrity!</span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Topic-Wise Breakdown */}
         {data.topicBreakdown && data.topicBreakdown.length > 0 && (

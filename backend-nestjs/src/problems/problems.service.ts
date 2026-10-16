@@ -366,8 +366,11 @@ export class ProblemsService {
       )
       .getOne();
     if (question) {
+      const isApprovedOrPublished = ['approved', 'active', 'published'].includes(
+        text(question.status).toLowerCase(),
+      );
       if (
-        !bankPublished(question) ||
+        (!isApprovedOrPublished && !bankPublished(question)) ||
         (await this.hasMetadataCounterpart(question))
       )
         throw new NotFoundException('Problem not found');
@@ -497,8 +500,11 @@ export class ProblemsService {
     if (!source || source === 'question') {
       const question = await this.questionRepository.findOne({ where: { id } });
       if (question) {
+        const isApprovedOrPublished = ['approved', 'active', 'published'].includes(
+          text(question.status).toLowerCase(),
+        );
         if (
-          !bankPublished(question) ||
+          (!isApprovedOrPublished && !bankPublished(question)) ||
           (await this.hasMetadataCounterpart(question))
         )
           throw new NotFoundException('Problem not found');

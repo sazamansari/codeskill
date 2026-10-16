@@ -49,23 +49,42 @@ export default function SafeExamBrowser({
   useEffect(() => {
     if (!isEnabled) return;
     let away = false;
+<<<<<<< Updated upstream
     let engaged = !requireFullscreen || isDocumentFullscreen();
+=======
+    let isUnloading = false;
+    let engaged = !requireFullscreen || Boolean(document.fullscreenElement);
+
+    const handleBeforeUnload = () => {
+      isUnloading = true;
+      engaged = false;
+      away = true;
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handleBeforeUnload);
+
+>>>>>>> Stashed changes
     const warnAway = (type: string, message: string) => {
-      if (!monitorViolations || !engaged || away) return;
+      if (isUnloading || !monitorViolations || !engaged || away) return;
       away = true;
       handleWarning(type, message);
     };
     const checkReturned = () => {
-      if (!document.hidden && document.hasFocus()) away = false;
+      if (!isUnloading && !document.hidden && document.hasFocus()) away = false;
     };
 
     // A route transition can preserve document fullscreen while this component
     // mounts with fresh local state. Sync immediately so the exam is not gated.
     const checkFullscreen = () => {
+<<<<<<< Updated upstream
       const fullscreen = isDocumentFullscreen();
+=======
+      if (isUnloading) return;
+      const fullscreen = Boolean(document.fullscreenElement);
+>>>>>>> Stashed changes
       setIsFullscreen(fullscreen);
       if (fullscreen) engaged = true;
-      if (requireFullscreen && !fullscreen) {
+      if (requireFullscreen && !fullscreen && engaged) {
         warnAway('fullscreen_exit', 'Exiting fullscreen is not allowed during the exam.');
       }
     };
@@ -76,18 +95,21 @@ export default function SafeExamBrowser({
     
     // Visibility change (tab switching)
     const handleVisibilityChange = () => {
+      if (isUnloading) return;
       if (detectTabSwitch && document.hidden) {
         warnAway('tab_switch', 'Tab, desktop, or window switching is not allowed during the exam.');
       } else checkReturned();
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
     const handleBlur = () => {
+      if (isUnloading) return;
       if (detectTabSwitch) warnAway('tab_switch', 'The assessment lost focus. Switching apps, windows, or desktops is not allowed.');
     };
     window.addEventListener('blur', handleBlur);
     window.addEventListener('focus', checkReturned);
     // Some desktop transitions omit visibilitychange. Check focus as a fallback.
     const focusCheck = window.setInterval(() => {
+      if (isUnloading) return;
       if (document.hidden || !document.hasFocus()) handleBlur();
       else checkReturned();
     }, 500);
@@ -132,11 +154,15 @@ export default function SafeExamBrowser({
     };
     document.addEventListener('keydown', handleKeyDown);
 
-    // We don't want to show a warning on initial mount if they are just arriving,
-    // but the fullscreenchange will handle actual exits.
-
     return () => {
+<<<<<<< Updated upstream
       for (const event of fullscreenEvents) document.removeEventListener(event, checkFullscreen);
+=======
+      isUnloading = true;
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handleBeforeUnload);
+      document.removeEventListener('fullscreenchange', checkFullscreen);
+>>>>>>> Stashed changes
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('focus', checkReturned);
