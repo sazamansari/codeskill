@@ -110,6 +110,9 @@ export class QuestionsService {
       .getManyAndCount();
 
     questions.forEach((q) => {
+      if (['MCQ', 'single_choice', 'MULTIPLE_CHOICE', 'multiple_choice', 'TRUE_FALSE', 'true_false'].includes(q.questionType)) {
+        (q as any).url_slug = q.slug;
+      }
       if (q.questionType === 'TRUE_FALSE') {
         let isFalse = q.correctAnswer === 1;
         if (Array.isArray(q.options) && q.correctAnswer !== undefined) {
@@ -171,6 +174,10 @@ export class QuestionsService {
       question.correctAnswers = [question.correctAnswer];
     }
 
+    if (['MCQ', 'single_choice', 'MULTIPLE_CHOICE', 'multiple_choice', 'TRUE_FALSE', 'true_false'].includes(question.questionType)) {
+      (question as any).url_slug = question.slug;
+    }
+
     // Question Leakage Prevention: NEVER send answers or hidden data to students
     if (isStudent) {
       const {
@@ -206,6 +213,7 @@ export class QuestionsService {
       categories,
       visibility,
       contestOnly,
+      url_slug,
       ...rest
     } = dto;
     const type = String(dto.questionType || 'single_choice');
@@ -324,7 +332,7 @@ export class QuestionsService {
       }
     }
 
-    if (!(dto.question || dto.title)) {
+    if (!(dto.question || (!isChoice && dto.title))) {
       throw new BadRequestException('Question text is required');
     }
     if (dto.marks !== undefined && dto.marks <= 0) {
@@ -342,13 +350,14 @@ export class QuestionsService {
     const isApproved = ['approved', 'active', 'published'].includes(status);
     const newQuestion = this.questionRepository.create({
       ...rest,
+      ...(isChoice && (url_slug || dto.slug) ? { slug: url_slug || dto.slug } : {}),
       ...(categories !== undefined
         ? {
             topic: this.normalizeCategories(categories)[0] || 'General',
           }
         : {}),
       ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
-      question: dto.question || dto.title,
+      question: dto.question || (!isChoice ? dto.title : undefined),
       options,
       correctAnswer,
       correctAnswers,
@@ -363,6 +372,7 @@ export class QuestionsService {
     } as any) as unknown as QuestionEntity;
 
     const question = await this.questionRepository.save(newQuestion);
+    if (isChoice) (question as any).url_slug = question.slug;
     await this.cacheService.invalidatePrefix('problems:');
 
     const auditLog = this.auditLogRepository.create({
@@ -396,6 +406,7 @@ export class QuestionsService {
     }
 
     const type = String(dto.questionType || question.questionType || 'single_choice');
+    const isMcqTitleType = ['single_choice', 'multiple_choice', 'MCQ', 'MULTIPLE_CHOICE', 'TRUE_FALSE', 'true_false'].includes(type);
     const isChoice = [
       'single_choice',
       'multiple_choice',
@@ -536,11 +547,16 @@ export class QuestionsService {
       }
     }
 
-    if (dto.title && !dto.question) {
+    const isMcqQuestion = isMcqTitleType;
+    if (isMcqQuestion && dto.url_slug !== undefined && dto.slug === undefined) {
+      dto.slug = dto.url_slug;
+    }
+    delete (dto as any).url_slug;
+    if (!isMcqQuestion && dto.title && !dto.question) {
       dto.question = dto.title;
     }
 
-    const { categories, visibility, contestOnly, ...updates } = dto;
+    const { categories, visibility, contestOnly, timeComplexity, spaceComplexity, ...updates } = dto;
     const existingCategories: unknown = question.metadata?.categories;
     if (categories !== undefined) {
       const topics = this.normalizeCategories(categories);
@@ -569,8 +585,16 @@ export class QuestionsService {
     if (contestOnly !== undefined) {
       question.metadata = { ...question.metadata, contestOnly };
     }
+    if (timeComplexity !== undefined || spaceComplexity !== undefined) {
+      question.metadata = {
+        ...question.metadata,
+        ...(timeComplexity !== undefined ? { timeComplexity } : {}),
+        ...(spaceComplexity !== undefined ? { spaceComplexity } : {}),
+      };
+    }
     Object.assign(question, updates);
     await this.questionRepository.save(question);
+    if (isMcqQuestion) (question as any).url_slug = question.slug;
     await this.cacheService.invalidatePrefix('problems:');
 
     const auditLog = this.auditLogRepository.create({
@@ -867,7 +891,16 @@ export class QuestionsService {
   }
 
   async parseAndValidateQuestionsImport(fileBuffer: Buffer) {
-    const workbook = XLSX.read(fileBuffer, { type: 'buffer' });
+    const workbook = XLSX.read(fileBuffer, {
+      type: 'buffer',
+      cellFormula: false,
+      cellHTML: false,
+      cellNF: false,
+      cellStyles: false,
+      sheetStubs: false,
+      raw: true,
+      dense: true,
+    });
     const firstSheetName = workbook.SheetNames[0];
     if (!firstSheetName) {
       throw new BadRequestException(
@@ -876,13 +909,30 @@ export class QuestionsService {
     }
 
     const worksheet = workbook.Sheets[firstSheetName];
-    const rawRows: any[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+    const rawParsed: any[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
 
-    if (!rawRows || rawRows.length === 0) {
+    if (!rawParsed || rawParsed.length === 0) {
       throw new BadRequestException(
         'The uploaded spreadsheet contains no data rows.',
       );
     }
+
+    // Sanitize rows against Prototype Pollution (CVE-2023-30533, CVE-2024-22363)
+    const rawRows = rawParsed.map((row) => {
+      const clean: Record<string, any> = {};
+      for (const [key, val] of Object.entries(row)) {
+        const lowerKey = key.trim().toLowerCase();
+        if (
+          lowerKey === '__proto__' ||
+          lowerKey === 'constructor' ||
+          lowerKey === 'prototype'
+        ) {
+          continue;
+        }
+        clean[key] = val;
+      }
+      return clean;
+    });
 
     const normalizeHeader = (str: string) =>
       str.toLowerCase().replace(/[\s\-_.]/g, '');
@@ -898,6 +948,9 @@ export class QuestionsService {
       }
       return '';
     };
+
+    const isEnabled = (value: string) =>
+      ['1', 'true', 'yes', 'y', 'on'].includes(value.toLowerCase());
 
     const parsedRows: any[] = [];
     const fileHashMap = new Map<string, number>();
@@ -919,7 +972,8 @@ export class QuestionsService {
         'problem_statement',
         'problem',
       ]);
-      const question = explicitTitle || questionText;
+      let question = explicitTitle || questionText;
+      const explicitSlug = findField(row, ['url_slug', 'slug']);
       const problemStatement =
         findField(row, [
           'problem_statement',
@@ -1012,6 +1066,41 @@ export class QuestionsService {
             .filter(Boolean)
         : [];
 
+      const visibility = findField(row, ['visibility']) || 'Published';
+      const inputFormat = findField(row, ['input_format']);
+      const outputFormat = findField(row, ['output_format']);
+      const timeComplexity = findField(row, ['time_complexity']);
+      const spaceComplexity = findField(row, ['space_complexity']);
+      const solutionExplanation = findField(row, ['solution_explanation']);
+      const hasCodingTemplateColumns = Object.keys(row).some((key) =>
+        ['language_cpp', 'language_java', 'language_python', 'reference_solution_cpp']
+          .some((header) => normalizeHeader(key) === normalizeHeader(header)),
+      );
+      const codingLanguages = [
+        { id: 'cpp', selected: findField(row, ['language_cpp']), starter: findField(row, ['starter_code_cpp']), reference: findField(row, ['reference_solution_cpp']) },
+        { id: 'java', selected: findField(row, ['language_java']), starter: findField(row, ['starter_code_java']), reference: findField(row, ['reference_solution_java']) },
+        { id: 'python3', selected: findField(row, ['language_python', 'language_python3']), starter: findField(row, ['starter_code_python', 'starter_code_python3']), reference: findField(row, ['reference_solution_python', 'reference_solution_python3']) },
+      ];
+      const supportedLanguages = codingLanguages
+        .filter((item) => isEnabled(item.selected))
+        .map((item) => item.id);
+      const starterCode = codingLanguages
+        .filter((item) => supportedLanguages.includes(item.id) && item.starter)
+        .map((item) => ({ language: item.id, code: item.starter }));
+      const referenceSolutions = codingLanguages
+        .filter((item) => supportedLanguages.includes(item.id) && item.reference)
+        .map((item) => ({ language: item.id, sourceCode: item.reference }));
+      const examples = [1, 2].map((index) => ({
+        input: findField(row, [`sample_input_${index}`]),
+        output: findField(row, [`sample_output_${index}`]),
+        explanation: findField(row, [`sample_explanation_${index}`]),
+      })).filter((example) => example.input || example.output);
+      const defaultLanguage = supportedLanguages.includes(language)
+        ? language
+        : supportedLanguages.includes('python3')
+          ? 'python3'
+          : supportedLanguages[0] || language;
+
       // Algorithmic / Coding specific columns
       const constraints = findField(row, [
         'constraints',
@@ -1043,6 +1132,7 @@ export class QuestionsService {
         output: string;
         isHidden?: boolean;
         explanation?: string;
+        weight?: number;
       }> = [];
       for (let tcIdx = 1; tcIdx <= 10; tcIdx++) {
         const inp = findField(row, [
@@ -1052,6 +1142,7 @@ export class QuestionsService {
           `in_${tcIdx}`,
         ]);
         const out = findField(row, [
+          `test_expected_output_${tcIdx}`,
           `test_output_${tcIdx}`,
           `testoutput${tcIdx}`,
           `output_${tcIdx}`,
@@ -1061,7 +1152,10 @@ export class QuestionsService {
           testCases.push({
             input: inp,
             output: out,
-            isHidden: tcIdx > 2,
+            isHidden: isEnabled(findField(row, [`test_hidden_${tcIdx}`])) ||
+              (findField(row, [`test_hidden_${tcIdx}`]) === '' && tcIdx > 2),
+            explanation: findField(row, [`test_explanation_${tcIdx}`]),
+            weight: Number(findField(row, [`test_weight_${tcIdx}`])) || 1,
           });
         }
       }
@@ -1114,6 +1208,14 @@ export class QuestionsService {
           ? 'single_choice'
           : mappedType || typeKey;
 
+      // The coding CSV contract keeps title as its imported question text.
+      // MCQ rows carry a separate title and student-facing question statement.
+      const title = !isCoding ? explicitTitle || questionText : explicitTitle;
+      if (!isCoding) question = questionText || explicitTitle;
+      const slug = isCoding
+        ? explicitSlug
+        : explicitSlug || (title || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+
       const contentHash = this.calculateContentHash(
         question,
         questionType,
@@ -1123,6 +1225,10 @@ export class QuestionsService {
       parsedRows.push({
         rowNumber: i + 2,
         question,
+        title,
+        slug,
+        slugProvided: Boolean(explicitSlug),
+        slugCollision: false,
         problemStatement,
         questionType,
         unknownType,
@@ -1145,12 +1251,23 @@ export class QuestionsService {
         correctAnswerRaw,
         explanation,
         codeSnippet,
-        language,
+        language: defaultLanguage,
         tags,
         constraints,
         timeLimit,
         memoryLimit,
         testCases,
+        visibility,
+        inputFormat,
+        outputFormat,
+        timeComplexity,
+        spaceComplexity,
+        solutionExplanation,
+        hasCodingTemplateColumns,
+        supportedLanguages,
+        starterCode,
+        referenceSolutions,
+        examples,
         isCoding,
         contentHash,
       });
@@ -1164,6 +1281,7 @@ export class QuestionsService {
           select: {
             id: true,
             question: true,
+            slug: true,
             questionType: true,
             topic: true,
             options: true,
@@ -1176,6 +1294,9 @@ export class QuestionsService {
           },
         })
       : [];
+    const existingSlugRows = await this.questionRepository.find({
+      select: { slug: true },
+    });
 
     // Map existing questions by content hash and normalized stem for fast lookups
     const dbHashToQuestion = new Map<string, QuestionEntity>();
@@ -1192,6 +1313,34 @@ export class QuestionsService {
       dbStemToQuestions.get(normStemKey)!.push(eq);
     }
 
+    // Slugs share the database's unique constraint across question types.
+    // Reserve existing slugs before generating MCQ import slugs so CSV rows
+    // cannot collide with each other or with a stored question.
+    const usedSlugs = new Set(
+      existingSlugRows.map((question) => question.slug).filter(Boolean),
+    );
+    for (const row of parsedRows) {
+      if (row.isCoding) continue;
+      const key = `${row.topic.toLowerCase()}:::${this.normalizeQuestionStem(row.question)}`;
+      const existingMatch = (dbStemToQuestions.get(key) || []).find((candidate) =>
+        ['MCQ', 'single_choice', 'MULTIPLE_CHOICE', 'multiple_choice', 'TRUE_FALSE', 'true_false'].includes(candidate.questionType),
+      );
+      if (!row.slugProvided) {
+        if (existingMatch?.slug) {
+          row.slug = existingMatch.slug;
+        } else {
+          const base = row.slug || 'mcq';
+          let candidate = base;
+          let suffix = 2;
+          while (usedSlugs.has(candidate)) candidate = `${base}-${suffix++}`;
+          row.slug = candidate;
+        }
+      } else if (usedSlugs.has(row.slug) && existingMatch?.slug !== row.slug) {
+        row.slugCollision = true;
+      }
+      if (row.slug) usedSlugs.add(row.slug);
+    }
+
     const errors: { row: number; question?: string; error: string; isDuplicate?: boolean }[] = [];
     const validRows: any[] = [];
     let duplicatesInFile = 0;
@@ -1206,6 +1355,9 @@ export class QuestionsService {
       if (!row.question) {
         rowErrors.push('Question statement is missing');
       }
+      if (!row.isCoding && !row.title) rowErrors.push('Title is required for MCQs');
+      if (!row.isCoding && !row.slug) rowErrors.push('URL slug is required for MCQs');
+      if (row.slugCollision) rowErrors.push('URL slug is already in use');
 
       if (!row.topic) {
         rowErrors.push('Topic is required');
@@ -1235,6 +1387,27 @@ export class QuestionsService {
           rowErrors.push(
             'Coding questions require at least one test case with expected output',
           );
+        }
+        if (row.hasCodingTemplateColumns) {
+          if (!row.slug) rowErrors.push('URL slug is required for coding questions');
+          if (row.supportedLanguages.length !== 3) {
+            rowErrors.push('C++, Java and Python must all be selected');
+          }
+          for (const language of row.supportedLanguages) {
+            if (!row.starterCode.some((code: any) => code.language === language)) {
+              rowErrors.push(`Starter code is required for ${language}`);
+            }
+            if (!row.referenceSolutions.some((code: any) => code.language === language)) {
+              rowErrors.push(`Reference solution is required for ${language}`);
+            }
+          }
+          if (row.examples.length < 2 || row.examples.some((example: any) => !example.input || !example.output)) {
+            rowErrors.push('Two complete sample examples are required');
+          }
+          if (usable.length < 2) rowErrors.push('Two test cases with expected output are required');
+          if (!row.solutionExplanation || !row.timeComplexity || !row.spaceComplexity) {
+            rowErrors.push('Solution explanation, time complexity and space complexity are required');
+          }
         }
       }
 
@@ -1371,6 +1544,7 @@ export class QuestionsService {
       validRows.push({
         rowNumber: row.rowNumber,
         question: row.question,
+        ...(!row.isCoding ? { title: row.title, slug: row.slug, url_slug: row.slug } : {}),
         problemStatement: row.problemStatement,
         questionType: row.questionType,
         topic: row.topic,
@@ -1379,7 +1553,7 @@ export class QuestionsService {
         marks: row.marks,
         negativeMarks: row.negativeMarks,
         options: isChoice ? formattedOptions : undefined,
-        explanation: row.explanation || undefined,
+        explanation: row.solutionExplanation || row.explanation || undefined,
         codeSnippet: row.codeSnippet || undefined,
         language: row.language !== 'general' ? row.language : undefined,
         tags: row.tags,
@@ -1387,6 +1561,17 @@ export class QuestionsService {
         timeLimit: row.timeLimit,
         memoryLimit: row.memoryLimit,
         testCases: row.testCases,
+        slug: row.slug || undefined,
+        visibility: row.visibility,
+        inputFormat: row.inputFormat,
+        outputFormat: row.outputFormat,
+        timeComplexity: row.timeComplexity,
+        spaceComplexity: row.spaceComplexity,
+        solutionExplanation: row.solutionExplanation,
+        supportedLanguages: row.supportedLanguages,
+        starterCode: row.starterCode,
+        referenceSolutions: row.referenceSolutions,
+        examples: row.examples,
         contentHash: row.contentHash,
         matchStatus,
         conflictReason: conflictReason || undefined,
@@ -1452,6 +1637,7 @@ export class QuestionsService {
           expectedOutput: String(t.expectedOutput ?? t.output ?? ''),
           isHidden: t.isHidden ?? idx >= 2,
           weight: Number(t.weight) > 0 ? Number(t.weight) : 1,
+          ...(t.explanation ? { explanation: String(t.explanation) } : {}),
         }))
         .filter((t: any) => t.expectedOutput.trim());
       const constraintList = Array.isArray(r.constraints)
@@ -1467,6 +1653,7 @@ export class QuestionsService {
 
       return {
         question: r.question,
+        ...(!isCodingRow ? { title: r.title, slug: r.slug ?? r.url_slug, url_slug: r.url_slug ?? r.slug } : {}),
         questionType: r.questionType || 'single_choice',
         topic: r.topic,
         subtopic: r.subtopic || '',
@@ -1480,16 +1667,30 @@ export class QuestionsService {
         codeSnippet: r.codeSnippet || '',
         language: r.language || 'general',
         tags: r.tags || [],
-        status: 'approved',
+        status: isCodingRow && ['draft', 'private'].includes(String(r.visibility || '').toLowerCase())
+          ? 'draft'
+          : 'approved',
         createdBy_id: adminUser?.id || adminUser?._id,
-        approvedBy_id: adminUser?.id || adminUser?._id,
-        approvedAt: new Date(),
+        approvedBy_id: isCodingRow && ['draft', 'private'].includes(String(r.visibility || '').toLowerCase())
+          ? undefined
+          : adminUser?.id || adminUser?._id,
+        approvedAt: isCodingRow && ['draft', 'private'].includes(String(r.visibility || '').toLowerCase())
+          ? undefined
+          : new Date(),
         contentHash,
         existingQuestionId: r.existingQuestionId,
         matchStatus: r.matchStatus || 'new',
         ...(isCodingRow
           ? {
               problemStatement: r.problemStatement || r.question,
+              title: r.question,
+              slug: r.slug || undefined,
+              inputFormat: r.inputFormat || '',
+              outputFormat: r.outputFormat || '',
+              examples: r.examples || [],
+              starterCode: r.starterCode || [],
+              referenceSolutions: r.referenceSolutions || [],
+              supportedLanguages: r.supportedLanguages || [],
               constraints: constraintList,
               timeLimit: r.timeLimit || 2000,
               memoryLimit: r.memoryLimit || 256,
@@ -1500,6 +1701,12 @@ export class QuestionsService {
           importedVia: 'bulk_csv',
           originalRow: r.rowNumber,
           contentHash,
+          ...(isCodingRow ? {
+            visibility: r.visibility || 'Published',
+            timeComplexity: r.timeComplexity || '',
+            spaceComplexity: r.spaceComplexity || '',
+            solutionExplanation: r.solutionExplanation || '',
+          } : {}),
         },
       };
     });
@@ -1533,6 +1740,10 @@ export class QuestionsService {
           if (mergeStrategy === 'update') {
             // Update question in place while strictly preserving question ID and assessment integrity
             existing.question = doc.question;
+            if (doc.questionType !== 'coding') {
+              existing.title = doc.title;
+              existing.slug = doc.slug;
+            }
             existing.questionType = doc.questionType;
             existing.topic = doc.topic;
             existing.subtopic = doc.subtopic;
@@ -1546,6 +1757,7 @@ export class QuestionsService {
             existing.codeSnippet = doc.codeSnippet || existing.codeSnippet;
             existing.language = doc.language || existing.language;
             existing.tags = [...new Set([...(existing.tags || []), ...(doc.tags || [])])];
+            if (doc.questionType === 'coding') existing.status = doc.status;
             existing.metadata = {
               ...(existing.metadata || {}),
               ...doc.metadata,
@@ -1555,6 +1767,14 @@ export class QuestionsService {
             if (doc.problemStatement) existing.problemStatement = doc.problemStatement;
             if (doc.constraints) existing.constraints = doc.constraints;
             if (doc.testCases && doc.testCases.length > 0) existing.testCases = doc.testCases;
+            if (doc.slug) existing.slug = doc.slug;
+            if (doc.title) existing.title = doc.title;
+            if (doc.inputFormat) existing.inputFormat = doc.inputFormat;
+            if (doc.outputFormat) existing.outputFormat = doc.outputFormat;
+            if (doc.examples?.length) existing.examples = doc.examples;
+            if (doc.starterCode?.length) existing.starterCode = doc.starterCode;
+            if (doc.referenceSolutions?.length) existing.referenceSolutions = doc.referenceSolutions;
+            if (doc.supportedLanguages?.length) existing.supportedLanguages = doc.supportedLanguages;
 
             await manager.save(existing);
             totalUpdated++;
@@ -1568,6 +1788,14 @@ export class QuestionsService {
             if ((!existing.testCases || existing.testCases.length === 0) && doc.testCases) {
               existing.testCases = doc.testCases;
             }
+            if (!existing.slug && doc.slug) existing.slug = doc.slug;
+            if (!existing.problemStatement && doc.problemStatement) existing.problemStatement = doc.problemStatement;
+            if (!existing.inputFormat && doc.inputFormat) existing.inputFormat = doc.inputFormat;
+            if (!existing.outputFormat && doc.outputFormat) existing.outputFormat = doc.outputFormat;
+            if ((!existing.examples || existing.examples.length === 0) && doc.examples?.length) existing.examples = doc.examples;
+            if ((!existing.starterCode || existing.starterCode.length === 0) && doc.starterCode?.length) existing.starterCode = doc.starterCode;
+            if ((!existing.referenceSolutions || existing.referenceSolutions.length === 0) && doc.referenceSolutions?.length) existing.referenceSolutions = doc.referenceSolutions;
+            if ((!existing.supportedLanguages || existing.supportedLanguages.length === 0) && doc.supportedLanguages?.length) existing.supportedLanguages = doc.supportedLanguages;
             existing.metadata = {
               ...(existing.metadata || {}),
               ...doc.metadata,

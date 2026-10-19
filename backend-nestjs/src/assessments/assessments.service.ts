@@ -6,6 +6,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  ConflictException,
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -420,13 +421,43 @@ export class AssessmentsService {
       allowReview: dto.allowReview ?? true,
       allowedAttempts:
         dto.allowedAttempts !== undefined ? Number(dto.allowedAttempts) : 1,
-      proctoring: dto.proctoring || {
-        useCamera: true,
-        enforceFullscreen: true,
-        blockCopyPaste: true,
-        detectTabSwitch: true,
-        maxTabSwitches: 3,
-        autoSubmitOnViolation: true,
+      mode: dto.proctoring?.mode || 'fully_proctored',
+      submissionPolicy:
+        dto.proctoring?.mode === 'partial_proctored' ||
+        dto.proctoring?.mode === 'non_proctored'
+          ? 'manual'
+          : 'auto',
+      proctoring: {
+        mode: dto.proctoring?.mode || 'fully_proctored',
+        violationPenaltyMarks:
+          dto.proctoring?.violationPenaltyMarks !== undefined
+            ? Number(dto.proctoring.violationPenaltyMarks)
+            : dto.proctoring?.mode === 'partial_proctored'
+              ? 2
+              : 0,
+        useCamera:
+          dto.proctoring?.mode === 'non_proctored'
+            ? false
+            : (dto.proctoring?.useCamera ?? true),
+        enforceFullscreen:
+          dto.proctoring?.mode === 'non_proctored'
+            ? false
+            : (dto.proctoring?.enforceFullscreen ?? true),
+        blockCopyPaste:
+          dto.proctoring?.mode === 'non_proctored'
+            ? false
+            : (dto.proctoring?.blockCopyPaste ?? true),
+        detectTabSwitch:
+          dto.proctoring?.mode === 'non_proctored'
+            ? false
+            : (dto.proctoring?.detectTabSwitch ?? true),
+        maxTabSwitches: dto.proctoring?.maxTabSwitches ?? 3,
+        autoSubmitOnViolation:
+          dto.proctoring?.mode === 'partial_proctored'
+            ? false
+            : dto.proctoring?.mode === 'non_proctored'
+              ? false
+              : (dto.proctoring?.autoSubmitOnViolation ?? true),
       },
       instructions: dto.instructions || [
         'Ensure a stable internet connection throughout the test duration.',
@@ -550,6 +581,11 @@ export class AssessmentsService {
     if (!assessment) {
       throw new NotFoundException('Assessment not found');
     }
+    if (adminUser && ['teacher', 'faculty', 'instructor'].includes(adminUser.role)) {
+      if (assessment.created_by_id && assessment.created_by_id !== (adminUser.id || adminUser._id)) {
+        throw new ForbiddenException('You are not authorized to modify this assessment');
+      }
+    }
     assessment.status = 'archived';
     await this.assessmentRepo.save(assessment);
     return { success: true, message: 'Assessment archived successfully' };
@@ -561,6 +597,11 @@ export class AssessmentsService {
     });
     if (!assessment) {
       throw new NotFoundException('Assessment not found');
+    }
+    if (adminUser && ['teacher', 'faculty', 'instructor'].includes(adminUser.role)) {
+      if (assessment.created_by_id && assessment.created_by_id !== (adminUser.id || adminUser._id)) {
+        throw new ForbiddenException('You are not authorized to modify this assessment');
+      }
     }
 
     if (dto.title !== undefined) assessment.title = dto.title;
@@ -590,6 +631,12 @@ export class AssessmentsService {
     if (dto.allowReview !== undefined) assessment.allowReview = dto.allowReview;
     if (dto.allowedAttempts !== undefined)
       assessment.allowedAttempts = Number(dto.allowedAttempts);
+    if (dto.targetBatches !== undefined)
+      assessment.targetBatches = dto.targetBatches;
+    if (dto.targetDepartments !== undefined)
+      assessment.targetDepartments = dto.targetDepartments;
+    if (dto.targetCourses !== undefined)
+      assessment.targetCourses = dto.targetCourses;
     if (dto.targetSections !== undefined)
       assessment.targetSections = dto.targetSections;
     if (dto.targetGroups !== undefined)
@@ -603,10 +650,36 @@ export class AssessmentsService {
     }
 
     if (dto.proctoring) {
+      const mode = dto.proctoring.mode || assessment.proctoring?.mode;
+      const autoSubmit =
+        mode === 'partial_proctored'
+          ? false
+          : mode === 'non_proctored'
+            ? false
+            : (dto.proctoring.autoSubmitOnViolation ??
+              assessment.proctoring?.autoSubmitOnViolation ??
+              true);
+      const violationPenaltyMarks =
+        dto.proctoring.violationPenaltyMarks !== undefined
+          ? Number(dto.proctoring.violationPenaltyMarks)
+          : assessment.proctoring?.violationPenaltyMarks;
+
       assessment.proctoring = {
         ...assessment.proctoring,
         ...dto.proctoring,
+        ...(mode ? { mode } : {}),
+        autoSubmitOnViolation: autoSubmit,
+        ...(violationPenaltyMarks !== undefined
+          ? { violationPenaltyMarks }
+          : {}),
       };
+      if (mode) {
+        assessment.mode = mode;
+        assessment.submissionPolicy =
+          mode === 'partial_proctored' || mode === 'non_proctored'
+            ? 'manual'
+            : 'auto';
+      }
     }
 
     if (dto.sections !== undefined && Array.isArray(dto.sections)) {
@@ -697,6 +770,11 @@ export class AssessmentsService {
     if (!assessment) {
       throw new NotFoundException('Assessment not found');
     }
+    if (adminUser && ['teacher', 'faculty', 'instructor'].includes(adminUser.role)) {
+      if (assessment.created_by_id && assessment.created_by_id !== (adminUser.id || adminUser._id)) {
+        throw new ForbiddenException('You are not authorized to modify this assessment');
+      }
+    }
 
     assessment.status = status;
     await this.assessmentRepo.save(assessment);
@@ -719,12 +797,17 @@ export class AssessmentsService {
     };
   }
 
-  async getAssessmentResults(id: string) {
+  async getAssessmentResults(id: string, adminUser?: any) {
     const assessment = await this.assessmentRepo.findOne({
       where: [{ id }, { mongoId: id }],
     });
     if (!assessment) {
       throw new NotFoundException('Assessment not found');
+    }
+    if (adminUser && ['teacher', 'faculty', 'instructor'].includes(adminUser.role)) {
+      if (assessment.created_by_id && assessment.created_by_id !== (adminUser.id || adminUser._id)) {
+        throw new ForbiddenException('You are not authorized to access results for this assessment');
+      }
     }
 
     const attempts = await this.attemptRepo.find({
@@ -775,6 +858,8 @@ export class AssessmentsService {
           totalAttempts: studentAttempts.length,
           score: maxScore,
           highestScore: maxScore,
+          rawScore: best?.rawScore ?? maxScore,
+          proctoringPenalty: best?.proctoringPenalty ?? 0,
           passed: hasPassed,
           allAttempts: studentAttempts
             .sort((a, b) => (a.attemptNumber || 0) - (b.attemptNumber || 0))
@@ -782,6 +867,8 @@ export class AssessmentsService {
               _id: a.id,
               attemptNumber: a.attemptNumber || idx + 1,
               score: a.score ?? 0,
+              rawScore: a.rawScore ?? a.score ?? 0,
+              proctoringPenalty: a.proctoringPenalty ?? 0,
               maxScore: a.maxScore || assessment.totalMarks || 100,
               status: a.status,
               percentage: a.percentage ?? 0,
@@ -904,30 +991,52 @@ export class AssessmentsService {
     return qb.getOne();
   }
 
+  private normalizeSemester(val: any): string {
+    if (val == null) return '';
+    return String(val).replace(/^(semester|sem)[\s_-]*/i, '').trim();
+  }
+
   private isStudentTargeted(
     assessment: Assessment,
     studentUser: any,
     profileContext?: { batch: string; dept: string; studentProfile: any },
   ) {
-    const profile = profileContext?.studentProfile || studentUser.studentProfile || {};
+    let rawProfile = profileContext?.studentProfile ?? studentUser.studentProfile ?? {};
+    if (typeof rawProfile === 'string') {
+      try {
+        rawProfile = JSON.parse(rawProfile);
+      } catch {
+        rawProfile = {};
+      }
+    }
+    const profile = rawProfile && typeof rawProfile === 'object' ? rawProfile : {};
     const batch = profileContext?.batch ?? profile.batch ?? '';
     const dept = profileContext?.dept ?? profile.department ?? '';
     const studentKeys = [studentUser.id, studentUser._id, studentUser.uid]
       .filter(Boolean)
       .map(String);
     const matches = (targets: string[] | undefined, value: string) =>
-      !targets?.length || (!!value && targets.includes(String(value)));
+      !targets?.length || (!!value && targets.map((t) => String(t).trim().toLowerCase()).includes(String(value).trim().toLowerCase()));
     const group = String(profile.group || '')
       .trim()
       .replace(/^group[\s_-]*/i, '')
       .toUpperCase();
+
+    const studentSem = this.normalizeSemester(profile.semester);
+    const normalizedTargetSemesters = (assessment.targetSemesters || [])
+      .map((s) => this.normalizeSemester(s))
+      .filter(Boolean);
+
+    const matchesSemester =
+      !normalizedTargetSemesters.length ||
+      (!!studentSem && normalizedTargetSemesters.includes(studentSem));
 
     return (
       (!assessment.targetStudentIds?.length || studentKeys.some((key) => assessment.targetStudentIds.includes(key))) &&
       matches(assessment.targetBatches, batch) &&
       matches(assessment.targetDepartments, dept) &&
       matches(assessment.targetCourses, profile.course || '') &&
-      matches(assessment.targetSemesters, profile.semester == null ? '' : String(profile.semester)) &&
+      matchesSemester &&
       matches(assessment.targetSections, profile.section || '') &&
       matches(assessment.targetGroups, group)
     );
@@ -1472,14 +1581,31 @@ export class AssessmentsService {
     }
 
     if (dto.violations && Array.isArray(dto.violations)) {
-      attempt.violations = dto.violations.map((v: any) => ({
+      const existingViolations = Array.isArray(attempt.violations) ? attempt.violations : [];
+      const existingTypesWithoutTimestamp = new Set(
+        existingViolations.filter((v: any) => !v.timestamp).map((v: any) => v.type),
+      );
+      const existingKeys = new Set(
+        existingViolations
+          .filter((v: any) => v.timestamp)
+          .map((v: any) => `${v.type}_${new Date(v.timestamp).getTime()}`),
+      );
+      const incomingViolations = dto.violations.map((v: any) => ({
         type: v.type,
         timestamp: v.timestamp ? new Date(v.timestamp) : new Date(),
         details: v.details || '',
         evidenceUrl: v.evidenceUrl || '',
         metadata: v.metadata || {},
         warningIndex: v.warningIndex,
+        rawTimestamp: v.timestamp,
       }));
+      const newViolations = incomingViolations.filter((v: any) => {
+        if (!v.rawTimestamp && existingTypesWithoutTimestamp.has(v.type)) {
+          return false;
+        }
+        return !existingKeys.has(`${v.type}_${v.timestamp.getTime()}`);
+      });
+      attempt.violations = [...existingViolations, ...newViolations];
       attempt.tabSwitchCount = attempt.violations.filter(
         (v) => v.type === 'tab_switch',
       ).length;
@@ -1487,7 +1613,17 @@ export class AssessmentsService {
         (v) => v.type === 'fullscreen_exit',
       ).length;
 
-      for (const v of dto.violations) {
+      const penaltyPerViolation =
+        Number(assessment.proctoring?.violationPenaltyMarks) || 0;
+      const isPartialProctored =
+        assessment.proctoring?.mode === 'partial_proctored' ||
+        (!assessment.proctoring?.autoSubmitOnViolation &&
+          penaltyPerViolation > 0);
+      attempt.proctoringPenalty = isPartialProctored
+        ? attempt.violations.length * penaltyPerViolation
+        : 0;
+
+      for (const v of newViolations) {
         this.logger.warn({
           event: 'ASSESSMENT_VIOLATION_RECORDED',
           assessmentId: assessment.id,
@@ -1499,7 +1635,20 @@ export class AssessmentsService {
       }
     }
 
-    await this.attemptRepo.save(attempt);
+    // Reload fresh attempt state right before saving so any proctoring captures or background
+    // telemetry saved while saveProgress was processing are fully preserved
+    const freshAttempt = await this.attemptRepo.findOne({
+      where: { id: attempt.id },
+    });
+    const targetAttempt = freshAttempt || attempt;
+    targetAttempt.responses = attempt.responses;
+    targetAttempt.timeSpentSeconds = attempt.timeSpentSeconds;
+    targetAttempt.violations = attempt.violations;
+    targetAttempt.tabSwitchCount = attempt.tabSwitchCount;
+    targetAttempt.fullscreenExitCount = attempt.fullscreenExitCount;
+    targetAttempt.proctoringPenalty = attempt.proctoringPenalty;
+
+    await this.attemptRepo.save(targetAttempt);
     return { success: true, message: 'Progress saved successfully.' };
   }
 
@@ -1576,8 +1725,53 @@ export class AssessmentsService {
       return this.getStudentResult(assessment.id, studentUser);
     }
 
-    // Accept before the deadline; execution may finish after it.
-    const now = new Date();
+    if (attempt.status === 'evaluating') {
+      const evaluatingDurationMs =
+        Date.now() - new Date(attempt.updatedAt || attempt.startedAt).getTime();
+      const LEASE_TIMEOUT_MS = 60_000;
+      if (evaluatingDurationMs > LEASE_TIMEOUT_MS) {
+        this.logger.warn({
+          message: `Attempt ${attempt.id} evaluation lease expired (${evaluatingDurationMs}ms). Reclaiming attempt.`,
+          attemptId: attempt.id,
+          studentId,
+        });
+        if (typeof this.attemptRepo.update === 'function') {
+          await this.attemptRepo.update(
+            { id: attempt.id, status: 'evaluating' as any },
+            { status: 'in_progress' as any },
+          );
+        }
+        attempt.status = 'in_progress';
+      } else {
+        throw new ConflictException(
+          'Assessment submission is currently being evaluated. Please wait.',
+        );
+      }
+    }
+
+    // Atomic CAS transition: in_progress -> evaluating to prevent duplicate concurrent evaluations
+    if (attempt.status === 'in_progress') {
+      if (typeof this.attemptRepo.update === 'function') {
+        const transitionResult = await this.attemptRepo.update(
+          { id: attempt.id, status: 'in_progress' },
+          { status: 'evaluating' as any },
+        );
+        if (transitionResult && transitionResult.affected === 0) {
+          const rechecked = await this.attemptRepo.findOne({ where: { id: attempt.id } });
+          if (rechecked?.status === 'submitted' || rechecked?.status === 'auto_submitted') {
+            return this.getStudentResult(assessment.id, studentUser);
+          }
+          throw new ConflictException(
+            'Assessment submission is currently being evaluated. Please wait.',
+          );
+        }
+      }
+      attempt.status = 'evaluating' as any;
+    }
+
+    try {
+      // Accept before the deadline; execution may finish after it.
+      const now = new Date();
     if (assessment.endTime) {
       const deadline = new Date(assessment.endTime);
       if (now > deadline) {
@@ -1602,15 +1796,7 @@ export class AssessmentsService {
         : [];
     const questionMap = new Map(questions.map((q) => [q.id, q]));
 
-    let totalScore = 0;
-    let totalAttempted = 0;
-    let totalCorrect = 0;
-    let totalWrong = 0;
-    let totalSkipped = 0;
-
-    const evaluatedResponses: any[] = [];
     const seenQuestionIds = new Set<string>();
-
     for (const r of dto.responses || []) {
       const qId = String(r.questionId);
       if (seenQuestionIds.has(qId)) {
@@ -1619,181 +1805,234 @@ export class AssessmentsService {
         );
       }
       seenQuestionIds.add(qId);
+    }
 
-      const q = questionMap.get(qId);
-      if (!q) {
-        evaluatedResponses.push({
-          questionId: String(r.questionId),
-          selectedAnswer: r.selectedAnswer ?? -1,
-          isCorrect: false,
-          marksAwarded: 0,
-          timeSpentSeconds: r.timeSpentSeconds || 0,
-          status: 'skipped',
-        });
-        continue;
-      }
+    const evaluatedResponses = await Promise.all(
+      (dto.responses || []).map(async (r) => {
+        const qId = String(r.questionId);
+        const q = questionMap.get(qId);
+        if (!q) {
+          return {
+            questionId: String(r.questionId),
+            selectedAnswer: r.selectedAnswer ?? -1,
+            isCorrect: false,
+            marksAwarded: 0,
+            timeSpentSeconds: r.timeSpentSeconds || 0,
+            status: 'skipped',
+            isAttempted: false,
+            partialCredit: false,
+          };
+        }
 
-      const qType = (q.questionType || '').toLowerCase();
-      const optionOrder = this.getQuestionOptionOrderByQuestionId(attempt, q.id);
-      const selectedAnswer = this.mapDisplayedAnswerToCanonical(
-        r.selectedAnswer, optionOrder,
-      ) as number | undefined;
-      const selectedAnswers = this.mapDisplayedAnswerToCanonical(
-        r.selectedAnswers, optionOrder,
-      ) as number[] | undefined;
-      const isCoding =
-        qType === 'coding' || qType === 'algorithmic' || qType === 'dsa';
-      let isAttempted = false;
-      let isCorrect = false;
-      let marksAwarded = 0;
-      let testCasesPassed = 0;
-      let totalTestCases = 0;
+        const qType = (q.questionType || '').toLowerCase();
+        const optionOrder = this.getQuestionOptionOrderByQuestionId(attempt, q.id);
+        const selectedAnswer = this.mapDisplayedAnswerToCanonical(
+          r.selectedAnswer,
+          optionOrder,
+        ) as number | undefined;
+        const selectedAnswers = this.mapDisplayedAnswerToCanonical(
+          r.selectedAnswers,
+          optionOrder,
+        ) as number[] | undefined;
+        const isCoding =
+          qType === 'coding' || qType === 'algorithmic' || qType === 'dsa';
+        let isAttempted = false;
+        let isCorrect = false;
+        let marksAwarded = 0;
+        let testCasesPassed = 0;
+        let totalTestCases = 0;
+        let partialCredit = false;
 
-      if (isCoding) {
-        const hasCode = r.code && r.code.trim().length > 0;
-        if (hasCode) {
-          isAttempted = true;
-          totalAttempted++;
+        if (isCoding) {
+          const hasCode = r.code && r.code.trim().length > 0;
+          if (hasCode) {
+            isAttempted = true;
 
-          const submittedLanguage = canonicalLanguage(r.language || 'python');
-          if (
-            !submittedLanguage ||
-            (q.supportedLanguages?.length &&
-              !q.supportedLanguages.some(
-                (lang) => canonicalLanguage(lang) === submittedLanguage,
-              ))
-          ) {
-            throw new BadRequestException(
-              'This language is not enabled for the assessment question',
-            );
-          }
-          // Server-side code execution against verified test cases (AUD-002)
-          const testCases = codingTestCases(q);
-          totalTestCases = testCases.length;
-
-          if (this.executionService && totalTestCases > 0) {
-            try {
-              const tcInputs = testCases.map((tc, idx) => ({
-                id: tc.id || idx + 1,
-                input: tc.input || '',
-                expected: tc.expected,
-              }));
-              const results = await this.executionService.runCode(
-                r.code!,
-                r.language || 'python',
-                tcInputs,
-                { timeLimit: q.timeLimit, memoryLimit: q.memoryLimit },
+            const submittedLanguage = canonicalLanguage(r.language || 'python');
+            if (
+              !submittedLanguage ||
+              (q.supportedLanguages?.length &&
+                !q.supportedLanguages.some(
+                  (lang) => canonicalLanguage(lang) === submittedLanguage,
+                ))
+            ) {
+              throw new BadRequestException(
+                'This language is not enabled for the assessment question',
               );
-              testCasesPassed = results.filter((res) => res.passed).length;
-            } catch (execErr: any) {
-              this.logger.error({
-                message: `Assessment code execution failed for question ${q.id}`,
-                questionId: q.id,
-                attemptId: attempt?.id,
-                studentId,
-                error: execErr?.message || String(execErr),
-              });
-              if (execErr instanceof PistonUnavailableError) throw execErr;
+            }
+            // Server-side code execution against verified test cases (AUD-002)
+            const testCases = codingTestCases(q);
+            totalTestCases = testCases.length;
+
+            if (this.executionService && totalTestCases > 0) {
+              try {
+                const tcInputs = testCases.map((tc, idx) => ({
+                  id: tc.id || idx + 1,
+                  input: tc.input || '',
+                  expected: tc.expected,
+                }));
+                const results = await this.executionService.runCode(
+                  r.code!,
+                  r.language || 'python',
+                  tcInputs,
+                  { timeLimit: q.timeLimit, memoryLimit: q.memoryLimit },
+                );
+                testCasesPassed = results.filter((res) => res.passed).length;
+              } catch (execErr: any) {
+                this.logger.error({
+                  message: `Assessment code execution failed for question ${q.id}`,
+                  questionId: q.id,
+                  attemptId: attempt?.id,
+                  studentId,
+                  error: execErr?.message || String(execErr),
+                });
+                if (execErr instanceof PistonUnavailableError) throw execErr;
+                testCasesPassed = 0;
+              }
+            } else {
               testCasesPassed = 0;
             }
-          } else {
-            testCasesPassed = 0;
+
+            const ratio =
+              totalTestCases > 0
+                ? Math.min(1, Math.max(0, testCasesPassed / totalTestCases))
+                : 0;
+            marksAwarded = Math.round(ratio * (q.marks || 5) * 10) / 10;
+            isCorrect = ratio >= 0.99;
+            partialCredit = ratio > 0 && !isCorrect;
           }
-
-          const ratio =
-            totalTestCases > 0
-              ? Math.min(1, Math.max(0, testCasesPassed / totalTestCases))
-              : 0;
-          marksAwarded = Math.round(ratio * (q.marks || 5) * 10) / 10;
-          isCorrect = ratio >= 0.99;
-
-          if (isCorrect) totalCorrect++;
-          else if (ratio > 0) totalCorrect++;
-          else totalWrong++;
         } else {
-          totalSkipped++;
+          // MCQ (single choice or multiple choice)
+          const isMulti =
+            qType === 'multiple_choice' ||
+            (Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0);
+
+          if (isMulti) {
+            const selectedList = Array.isArray(selectedAnswers)
+              ? selectedAnswers
+              : selectedAnswer !== undefined && selectedAnswer >= 0
+                ? [selectedAnswer]
+                : [];
+            isAttempted = selectedList.length > 0;
+            if (isAttempted) {
+              const correctList = Array.isArray(q.correctAnswers)
+                ? q.correctAnswers
+                : [q.correctAnswer];
+              const sortedSelected = [...selectedList].sort((a, b) => a - b);
+              const sortedCorrect = [...correctList].sort((a, b) => a - b);
+              isCorrect =
+                sortedSelected.length === sortedCorrect.length &&
+                sortedSelected.every((val, idx) => val === sortedCorrect[idx]);
+
+              if (isCorrect) {
+                marksAwarded = q.marks || 1;
+              } else {
+                const negMarks = assessment.negativeMarking
+                  ? q.negativeMarks || 0
+                  : 0;
+                marksAwarded = negMarks > 0 ? -negMarks : 0;
+              }
+            }
+          } else {
+            // Single-choice MCQ
+            isAttempted = selectedAnswer !== undefined && selectedAnswer >= 0;
+            if (isAttempted) {
+              isCorrect = selectedAnswer === q.correctAnswer;
+              if (isCorrect) {
+                marksAwarded = q.marks || 1;
+              } else {
+                const negMarks = assessment.negativeMarking
+                  ? q.negativeMarks || 0
+                  : 0;
+                marksAwarded = negMarks > 0 ? -negMarks : 0;
+              }
+            }
+          }
+        }
+
+        return {
+          questionId: q.id,
+          selectedAnswer: selectedAnswer ?? -1,
+          selectedAnswers,
+          optionOrder,
+          code: r.code || '',
+          language: r.language || 'python',
+          testCasesPassed,
+          totalTestCases,
+          isCorrect,
+          marksAwarded,
+          timeSpentSeconds: r.timeSpentSeconds || 0,
+          status: isAttempted ? 'answered' : 'skipped',
+          isAttempted,
+          partialCredit,
+        };
+      }),
+    );
+
+    let totalScore = 0;
+    let totalAttempted = 0;
+    let totalCorrect = 0;
+    let totalWrong = 0;
+    let totalSkipped = 0;
+
+    for (const er of evaluatedResponses) {
+      totalScore += er.marksAwarded;
+      if (er.isAttempted) {
+        totalAttempted++;
+        if (er.isCorrect || er.partialCredit) {
+          totalCorrect++;
+        } else {
+          totalWrong++;
         }
       } else {
-        // MCQ (single choice or multiple choice)
-        const isMulti =
-          qType === 'multiple_choice' ||
-          (Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0);
-
-        if (isMulti) {
-          const selectedList = Array.isArray(selectedAnswers)
-            ? selectedAnswers
-            : selectedAnswer !== undefined && selectedAnswer >= 0
-              ? [selectedAnswer]
-              : [];
-          isAttempted = selectedList.length > 0;
-          if (isAttempted) {
-            totalAttempted++;
-            const correctList = Array.isArray(q.correctAnswers)
-              ? q.correctAnswers
-              : [q.correctAnswer];
-            const sortedSelected = [...selectedList].sort((a, b) => a - b);
-            const sortedCorrect = [...correctList].sort((a, b) => a - b);
-            isCorrect =
-              sortedSelected.length === sortedCorrect.length &&
-              sortedSelected.every((val, idx) => val === sortedCorrect[idx]);
-
-            if (isCorrect) {
-              marksAwarded = q.marks || 1;
-              totalCorrect++;
-            } else {
-              const negMarks = assessment.negativeMarking
-                ? q.negativeMarks || 0
-                : 0;
-              marksAwarded = negMarks > 0 ? -negMarks : 0;
-              totalWrong++;
-            }
-          } else {
-            totalSkipped++;
-          }
-        } else {
-          // Single-choice MCQ
-          isAttempted = selectedAnswer !== undefined && selectedAnswer >= 0;
-          if (isAttempted) {
-            totalAttempted++;
-            isCorrect = selectedAnswer === q.correctAnswer;
-            if (isCorrect) {
-              marksAwarded = q.marks || 1;
-              totalCorrect++;
-            } else {
-              const negMarks = assessment.negativeMarking
-                ? q.negativeMarks || 0
-                : 0;
-              marksAwarded = negMarks > 0 ? -negMarks : 0;
-              totalWrong++;
-            }
-          } else {
-            totalSkipped++;
-          }
-        }
+        totalSkipped++;
       }
-
-      totalScore += marksAwarded;
-
-      evaluatedResponses.push({
-        questionId: q.id,
-        selectedAnswer: selectedAnswer ?? -1,
-        selectedAnswers,
-        optionOrder,
-        code: r.code || '',
-        language: r.language || 'python',
-        testCasesPassed,
-        totalTestCases,
-        isCorrect,
-        marksAwarded,
-        timeSpentSeconds: r.timeSpentSeconds || 0,
-        status: isAttempted ? 'answered' : 'skipped',
-      });
     }
 
     const maxScore = assessment.totalMarks || 1;
-    const finalScore = Math.min(
+    const rawScore = Math.min(
       maxScore,
       Math.max(0, Math.round(totalScore * 100) / 100),
+    );
+
+    const existingViolations = Array.isArray(attempt.violations) ? attempt.violations : [];
+    const existingTypesWithoutTimestamp = new Set(
+      existingViolations.filter((v: any) => !v.timestamp).map((v: any) => v.type),
+    );
+    const existingKeys = new Set(
+      existingViolations
+        .filter((v: any) => v.timestamp)
+        .map((v: any) => `${v.type}_${new Date(v.timestamp).getTime()}`),
+    );
+    const clientViolations = (dto.violations || []).map((v: any) => ({
+      type: v.type,
+      timestamp: v.timestamp ? new Date(v.timestamp) : new Date(),
+      details: v.details || '',
+      evidenceUrl: v.evidenceUrl || '',
+      metadata: v.metadata || {},
+      warningIndex: v.warningIndex,
+      rawTimestamp: v.timestamp,
+    }));
+    const newClientViolations = clientViolations.filter((v: any) => {
+      if (!v.rawTimestamp && existingTypesWithoutTimestamp.has(v.type)) {
+        return false;
+      }
+      return !existingKeys.has(`${v.type}_${v.timestamp.getTime()}`);
+    });
+    const violations = [...existingViolations, ...newClientViolations];
+
+    const penaltyPerViolation =
+      Number(assessment.proctoring?.violationPenaltyMarks) || 0;
+    const isPartialProctored =
+      assessment.proctoring?.mode === 'partial_proctored' ||
+      (!assessment.proctoring?.autoSubmitOnViolation && penaltyPerViolation > 0);
+    const proctoringPenalty = isPartialProctored
+      ? Math.round(violations.length * penaltyPerViolation * 100) / 100
+      : 0;
+
+    const finalScore = Math.max(
+      0,
+      Math.round((rawScore - proctoringPenalty) * 100) / 100,
     );
     const percentage = Math.round((finalScore / maxScore) * 1000) / 10;
     const passed = finalScore >= (assessment.passingMarks || 0);
@@ -1802,14 +2041,6 @@ export class AssessmentsService {
         ? Math.round((totalCorrect / totalAttempted) * 100)
         : 0;
 
-    const violations = (dto.violations || []).map((v: any) => ({
-      type: v.type,
-      timestamp: v.timestamp ? new Date(v.timestamp) : new Date(),
-      details: v.details || '',
-      evidenceUrl: v.evidenceUrl || '',
-      metadata: v.metadata || {},
-      warningIndex: v.warningIndex,
-    }));
     const tabSwitches = violations.filter(
       (v) => v.type === 'tab_switch',
     ).length;
@@ -1839,6 +2070,8 @@ export class AssessmentsService {
     attempt.submittedAt = now;
     attempt.timeSpentSeconds = dto.timeSpentSeconds || 0;
     attempt.responses = evaluatedResponses;
+    attempt.rawScore = rawScore;
+    attempt.proctoringPenalty = proctoringPenalty;
     attempt.score = finalScore;
     attempt.highestScore = finalHighestScore;
     attempt.maxScore = maxScore;
@@ -1852,6 +2085,12 @@ export class AssessmentsService {
     attempt.tabSwitchCount = tabSwitches;
     attempt.fullscreenExitCount = fullscreenExits;
     attempt.violations = violations;
+    attempt.mode = assessment.proctoring?.mode || 'fully_proctored';
+    attempt.submissionPolicy =
+      assessment.proctoring?.mode === 'partial_proctored' ||
+      assessment.proctoring?.mode === 'non_proctored'
+        ? 'manual'
+        : 'auto';
 
     await this.attemptRepo.save(attempt);
 
@@ -1885,6 +2124,22 @@ export class AssessmentsService {
         tabSwitchCount: tabSwitches,
       },
     };
+    } catch (evalErr) {
+      if (attempt.status === 'evaluating') {
+        try {
+          if (typeof this.attemptRepo.update === 'function') {
+            await this.attemptRepo.update(
+              { id: attempt.id, status: 'evaluating' as any },
+              { status: 'in_progress' as any },
+            );
+          }
+          attempt.status = 'in_progress';
+        } catch (revertErr) {
+          this.logger.error('Failed to revert attempt status from evaluating to in_progress', revertErr);
+        }
+      }
+      throw evalErr;
+    }
   }
 
   async getStudentResult(id: string, studentUser: any) {
@@ -1998,6 +2253,9 @@ export class AssessmentsService {
       attempt: {
         _id: attempt.id,
         score: attempt.score,
+        rawScore: attempt.rawScore ?? attempt.score,
+        proctoringPenalty: attempt.proctoringPenalty ?? 0,
+        mode: attempt.mode,
         maxScore: attempt.maxScore,
         percentage: attempt.percentage,
         passed: attempt.passed,
@@ -2010,6 +2268,7 @@ export class AssessmentsService {
         startedAt: attempt.startedAt,
         submittedAt: attempt.submittedAt,
         tabSwitchCount: attempt.tabSwitchCount,
+        violations: attempt.violations || [],
       },
       topicBreakdown,
       reviewQuestions: assessment.allowReview ? reviewQuestions : [],
@@ -2024,6 +2283,9 @@ export class AssessmentsService {
     const studentId = studentUser._id || studentUser.id;
     const assessment = await this.findAssessmentByIdOrCode(id);
     if (!assessment) throw new NotFoundException('Assessment not found');
+    if (!this.isStudentTargeted(assessment, studentUser)) {
+      throw new ForbiddenException('Assessment is not assigned to you');
+    }
 
     const attempt = await this.attemptRepo.findOne({
       where: [{ assessmentId: assessment.id, studentId, status: 'in_progress' }],
@@ -2061,6 +2323,9 @@ export class AssessmentsService {
     const studentId = studentUser._id || studentUser.id;
     const assessment = await this.findAssessmentByIdOrCode(id);
     if (!assessment) throw new NotFoundException('Assessment not found');
+    if (!this.isStudentTargeted(assessment, studentUser)) {
+      throw new ForbiddenException('Assessment is not assigned to you');
+    }
 
     let attempt = await this.attemptRepo.findOne({
       where: [{ assessmentId: assessment.id, studentId, status: 'in_progress' }],
@@ -2086,6 +2351,12 @@ export class AssessmentsService {
     const existingViolations = Array.isArray(attempt.violations) ? attempt.violations : [];
     const warningIndex = existingViolations.length + 1;
 
+    const penaltyPerViolation =
+      Number(assessment.proctoring?.violationPenaltyMarks) || 0;
+    const isPartialProctored =
+      assessment.proctoring?.mode === 'partial_proctored' ||
+      (!assessment.proctoring?.autoSubmitOnViolation && penaltyPerViolation > 0);
+
     const newViolation = {
       type: dto.type,
       timestamp: dto.timestamp ? new Date(dto.timestamp) : new Date(),
@@ -2093,6 +2364,7 @@ export class AssessmentsService {
       evidenceUrl,
       metadata: dto.metadata || {},
       warningIndex,
+      penaltyMarks: isPartialProctored ? penaltyPerViolation : 0,
     };
 
     attempt.violations = [...existingViolations, newViolation];
@@ -2109,9 +2381,19 @@ export class AssessmentsService {
       'face_mismatch',
       'looking_away',
     ]);
-    const faceWarningCount = attempt.violations.filter((event: any) => faceWarningTypes.has(event.type)).length;
-    const warningLimit = 5;
-    const forceSubmit = faceWarningCount >= warningLimit;
+    const faceWarningCount = attempt.violations.filter((event: any) =>
+      faceWarningTypes.has(event.type),
+    ).length;
+    const warningLimit = assessment.proctoring?.maxTabSwitches ?? 5;
+    const autoSubmitOnViolation =
+      assessment.proctoring?.autoSubmitOnViolation !== false &&
+      assessment.proctoring?.mode !== 'partial_proctored';
+    const forceSubmit = autoSubmitOnViolation && faceWarningCount >= warningLimit;
+
+    const totalPenaltyMarks = isPartialProctored
+      ? attempt.violations.length * penaltyPerViolation
+      : 0;
+    attempt.proctoringPenalty = totalPenaltyMarks;
 
     await this.attemptRepo.save(attempt);
 
@@ -2121,6 +2403,9 @@ export class AssessmentsService {
       warningLimit,
       forceSubmit,
       violation: newViolation,
+      penaltyDeducted: isPartialProctored ? penaltyPerViolation : 0,
+      totalPenaltyMarks,
+      mode: assessment.proctoring?.mode || 'fully_proctored',
     };
   }
 
@@ -2132,6 +2417,9 @@ export class AssessmentsService {
     const studentId = studentUser._id || studentUser.id;
     const assessment = await this.findAssessmentByIdOrCode(id);
     if (!assessment) throw new NotFoundException('Assessment not found');
+    if (!this.isStudentTargeted(assessment, studentUser)) {
+      throw new ForbiddenException('Assessment is not assigned to you');
+    }
 
     const attempt = await this.attemptRepo.findOne({
       where: { assessmentId: assessment.id, studentId, status: 'in_progress' },
@@ -2145,9 +2433,16 @@ export class AssessmentsService {
     const url = await this.s3Service.uploadBase64Image(dto.image, 'proctoring', `capture-${dto.type}`);
     const objectKey = decodeURIComponent(new URL(url).pathname.replace(/^\/+/, ''));
 
-    const captures = Array.isArray((attempt as any).captures) ? (attempt as any).captures : [];
-    (attempt as any).captures = [...captures, { type: dto.type, url, objectKey, timestamp: capturedAt, filename: dto.filename }];
-    await this.attemptRepo.save(attempt);
+    // Reload fresh attempt state after S3 upload so any student responses saved while upload was in flight are preserved
+    const freshAttempt = await this.attemptRepo.findOne({
+      where: { id: attempt.id },
+    });
+    const targetAttempt = freshAttempt || attempt;
+    const captures = Array.isArray((targetAttempt as any).captures) ? (targetAttempt as any).captures : [];
+    const updatedCaptures = [...captures, { type: dto.type, url, objectKey, timestamp: capturedAt, filename: dto.filename }];
+    (targetAttempt as any).captures = updatedCaptures;
+
+    await this.attemptRepo.save(targetAttempt);
 
     return {
       success: true,

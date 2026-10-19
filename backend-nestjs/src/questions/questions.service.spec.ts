@@ -361,9 +361,7 @@ describe('QuestionsService - True/False Questions Handling', () => {
         slug: 'java-inheritance-basics',
         options: [],
       };
-      importQueryBuilder.getRawMany.mockResolvedValueOnce([
-        { slug: collision.slug },
-      ]);
+      mockQuestionRepo.find.mockResolvedValueOnce([collision]).mockResolvedValueOnce([collision]);
       const sheet = XLSX.utils.json_to_sheet([{
         title: 'Java Inheritance Basics',
         question: 'What is inheritance?',

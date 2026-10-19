@@ -32,6 +32,7 @@ import { studentAssessmentsAPI } from "@/config/api";
 import DSAAssessmentEditor from "@/components/assessment/DSAAssessmentEditor";
 import SafeExamBrowser from "@/components/assessment/SafeExamBrowser";
 import { Spinner } from "@/components/ui/spinner";
+import { toast } from "react-hot-toast";
 import { useAssessmentMedia } from "@/hooks/useAssessmentMedia";
 import { releaseAssessmentStream } from "@/lib/assessment-media-session";
 import { AssessmentReadingZoom } from "@/components/assessment/AssessmentReadingZoom";
@@ -41,6 +42,7 @@ import { CodeSnippet } from "@/components/assessment/CodeSnippet";
 import {
   checkAssessmentFace,
   getAssessmentFaceReference,
+  clearAssessmentFaceReference,
   type AssessmentFaceCheck,
 } from "@/lib/assessment-face-verification";
 
@@ -76,6 +78,8 @@ interface Question {
 }
 
 interface AssessmentProctoring {
+  mode?: 'fully_proctored' | 'partial_proctored' | 'non_proctored';
+  violationPenaltyMarks?: number;
   useCamera?: boolean;
   enforceFullscreen?: boolean;
   detectTabSwitch?: boolean;
@@ -123,12 +127,12 @@ export default function TakeAssessmentPage({
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingSettings, setIsLoadingSettings] = useState(true);
   const [proctoring, setProctoring] = useState<AssessmentProctoring | null>(null);
+  const [totalPenaltyMarks, setTotalPenaltyMarks] = useState(0);
   const [loadedAssessmentId, setLoadedAssessmentId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submissionRequestedRef = useRef(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isAutoSubmitting, setIsAutoSubmitting] = useState(false);
-  const [snapshotStatus, setSnapshotStatus] = useState("First snapshot is captured after 20 seconds; S3 storage is confirmed per capture");
   const [assessmentTitle, setAssessmentTitle] = useState("Proctored Assessment");
   const [assessmentCode, setAssessmentCode] = useState("");
   const [startError, setStartError] = useState<string | null>(null);
@@ -219,14 +223,38 @@ export default function TakeAssessmentPage({
       setViolations(updated);
       violationsRef.current = updated;
 
-      // Temporary visual toast
-      setWarningToast({
-        id: Date.now(),
-        message: type === "multiple_faces_detected"
-          ? `Warning ${updated.filter(event => event.type === "multiple_faces_detected").length}/${MAX_FACE_WARNINGS}: ${details} The test will end at warning ${MAX_FACE_WARNINGS}.`
-          : details,
-        type: type === "tab_switch" ? "alert" : "warning",
-      });
+      const isPartialProctored =
+        proctoring?.mode === "partial_proctored" ||
+        (proctoring?.autoSubmitOnViolation === false &&
+          (proctoring?.violationPenaltyMarks ?? 0) > 0);
+      const penaltyPerViolation = proctoring?.violationPenaltyMarks ?? 2;
+
+      if (isPartialProctored) {
+        const newTotalPenalty = updated.length * penaltyPerViolation;
+        setTotalPenaltyMarks(newTotalPenalty);
+        setWarningToast({
+          id: Date.now(),
+          message: `🚨 Negative marks applied: -${penaltyPerViolation} marks deducted for ${details}. (Total Penalty: -${newTotalPenalty} marks)`,
+          type: "alert",
+        });
+        toast.error(
+          `Violation detected: -${penaltyPerViolation} marks deducted! Total Penalty: -${newTotalPenalty} marks`,
+          { duration: 5000 }
+        );
+      } else {
+        // Temporary visual toast for fully proctored mode
+        setWarningToast({
+          id: Date.now(),
+          message:
+            type === "multiple_faces_detected"
+              ? `Warning ${
+                  updated.filter((event) => event.type === "multiple_faces_detected")
+                    .length
+                }/${MAX_FACE_WARNINGS}: ${details} The test will end at warning ${MAX_FACE_WARNINGS}.`
+              : details,
+          type: type === "tab_switch" ? "alert" : "warning",
+        });
+      }
 
       // Sync with server immediately
       const formattedResponses = questions.map((q) => {
@@ -380,9 +408,11 @@ export default function TakeAssessmentPage({
           } catch (error: any) {
             lastError = error;
             const status = error?.response?.status;
-            const transient = !status || status === 429 || status >= 500;
+            // 409 Conflict indicates the submission is actively evaluating. Treat as transient with backoff retry!
+            const transient = !status || status === 409 || status === 429 || status >= 500;
             if (!transient || retry === 2) break;
-            await new Promise((resolve) => window.setTimeout(resolve, 750 * (retry + 1)));
+            const delay = status === 409 ? 1500 * (retry + 1) : 750 * (retry + 1);
+            await new Promise((resolve) => window.setTimeout(resolve, delay));
           }
         }
         if (lastError) throw lastError;
@@ -397,6 +427,7 @@ export default function TakeAssessmentPage({
       // Release a preflight stream that was handed off but not adopted by the
       // exam media hook (for example, after a quick route transition).
       releaseAssessmentStream(id);
+      clearAssessmentFaceReference(id);
       if (isAuto) {
         await new Promise((resolve) => window.setTimeout(resolve, 2500));
       }
@@ -421,15 +452,33 @@ export default function TakeAssessmentPage({
       setFaceWarningCount(faceWarningsRef.current);
       recordViolation(issue, details);
       const warningNumber = faceWarningsRef.current;
-      const warningText = warningNumber === 4
-        ? `Face warning 4/5: ${details} One more warning will automatically submit your assessment.`
-        : `Face warning ${warningNumber}/5: ${details}`;
-      setWarningToast({ id: Date.now(), message: warningText, type: warningNumber >= 4 ? "alert" : "warning" });
-      setFaceMonitorStatus(details);
-      if (warningNumber >= 5 && proctoring?.autoSubmitOnViolation !== false) {
-        setIsAutoSubmitting(true);
-        setWarningToast({ id: Date.now(), message: "Five face-verification warnings reached. Your assessment is being submitted now.", type: "alert" });
-        void submitExam(true);
+      const isAutoSubmitMode =
+        proctoring?.autoSubmitOnViolation !== false &&
+        proctoring?.mode !== "partial_proctored";
+
+      if (isAutoSubmitMode) {
+        const warningText =
+          warningNumber === 4
+            ? `Face warning 4/5: ${details} One more warning will automatically submit your assessment.`
+            : `Face warning ${warningNumber}/5: ${details}`;
+        setWarningToast({
+          id: Date.now(),
+          message: warningText,
+          type: warningNumber >= 4 ? "alert" : "warning",
+        });
+        setFaceMonitorStatus(details);
+        if (warningNumber >= 5) {
+          setIsAutoSubmitting(true);
+          setWarningToast({
+            id: Date.now(),
+            message:
+              "Five face-verification warnings reached. Your assessment is being submitted now.",
+            type: "alert",
+          });
+          void submitExam(true);
+        }
+      } else {
+        setFaceMonitorStatus(`${details} (Negative marks deducted)`);
       }
     };
 
@@ -538,9 +587,6 @@ export default function TakeAssessmentPage({
               throw new Error("The server did not confirm that this snapshot was saved to S3");
             }
             saved = true;
-            if (!cancelled) {
-              setSnapshotStatus(`Saved to S3 · ${new Date(result.timestamp || timestamp).toLocaleTimeString()} · ${result.objectKey}`);
-            }
             break;
           } catch (error) {
             lastError = error;
@@ -549,15 +595,9 @@ export default function TakeAssessmentPage({
             }
           }
         }
-        if (!saved && !cancelled) {
-          const serverMessage = (lastError as { response?: { data?: { message?: string | string[] } }; message?: string })?.response?.data?.message;
-          const message = Array.isArray(serverMessage) ? serverMessage.join(", ") : serverMessage;
-          const fallback = (lastError as { message?: string })?.message;
-          setSnapshotStatus(`S3 save failed · ${message || fallback || "Upload failed after 3 attempts"}`);
-        }
+        if (!saved && !cancelled) console.warn("Assessment snapshot upload failed after retries:", lastError);
       } catch (error) {
         console.warn("Assessment page snapshot could not be uploaded:", error);
-        if (!cancelled) setSnapshotStatus(`Snapshot capture failed · ${(error as { message?: string })?.message || "capture unavailable"}`);
       }
       if (!cancelled) timer = window.setTimeout(() => void capture(), 20_000);
     };
@@ -861,7 +901,7 @@ export default function TakeAssessmentPage({
       detectTabSwitch={proctoring?.detectTabSwitch !== false}
       blockCopyPaste={proctoring?.blockCopyPaste !== false}
       monitorViolations={loadedAssessmentId === id}
-      autoSubmitOnViolation={proctoring?.autoSubmitOnViolation !== false}
+      autoSubmitOnViolation={proctoring?.mode !== 'partial_proctored' && proctoring?.autoSubmitOnViolation !== false}
       onFullscreenEntered={beginAssessmentAfterFullscreen}
       maxWarnings={proctoring?.maxTabSwitches ?? maxTabSwitches}
       onTerminate={() => submitExam(true)}
@@ -909,8 +949,27 @@ export default function TakeAssessmentPage({
           </div>
         </div>
 
-        {/* Center: Live Countdown Clock */}
+        {/* Center: Live Countdown Clock & Penalty Badge */}
         <div className="flex items-center gap-2 sm:gap-3">
+          {((proctoring?.mode === 'partial_proctored') || (proctoring?.violationPenaltyMarks && proctoring.violationPenaltyMarks > 0) || totalPenaltyMarks > 0) && (
+            <div
+              className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md border text-xs font-mono font-bold transition-all shadow-xs ${
+                totalPenaltyMarks > 0
+                  ? "bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-950/40 dark:text-rose-400 dark:border-rose-800"
+                  : "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-400 dark:border-indigo-800"
+              }`}
+              title="Partial proctored exam: Negative marks applied for violations. Manual submission is required."
+            >
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Penalty: -{totalPenaltyMarks}
+              </span>
+              <span className="hidden lg:inline font-normal text-[10px] opacity-80">
+                ({violations.length} {violations.length === 1 ? "violation" : "violations"})
+              </span>
+            </div>
+          )}
+
           <div
             className={`flex items-center gap-2 px-3 sm:px-4 py-1.5 rounded-md border text-xs sm:text-sm font-mono font-bold transition-all ${
               isTimeCritical
@@ -1192,11 +1251,10 @@ export default function TakeAssessmentPage({
               <span className="min-w-0 truncate">Face check: {faceMonitorStatus}</span>
               <span className="shrink-0 font-semibold">{faceWarningCount}/5 warnings</span>
             </div>
-            <p className="text-[10px] leading-relaxed text-muted-foreground">Exam snapshots: {snapshotStatus}</p>
 
             <div role="status" className={`rounded-lg border px-2 py-1.5 text-xs ${faceWarningCount > 0 ? "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300" : "border-border bg-muted/30 text-muted-foreground"}`}>
               <div className="flex items-center justify-between gap-2 font-semibold">
-                <span>Multiple-face warnings</span>
+                <span>Face verification warnings</span>
                 <span className="font-mono">{faceWarningCount} / {MAX_FACE_WARNINGS}</span>
               </div>
               <p className="mt-1 text-[10px] leading-relaxed">Warning 5 ends and submits your test.</p>
