@@ -447,6 +447,7 @@ it('consumes reattempt grant atomically inside a transaction with pessimistic lo
     attempts as never,
     problems as never,
     undefined,
+    undefined,
     reattemptGrantRepo as never,
   );
   const result = await service.startAttempt(id, userId);
