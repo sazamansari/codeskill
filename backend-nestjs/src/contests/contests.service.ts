@@ -380,7 +380,7 @@ export class ContestsService {
       throw new BadRequestException(
         'Contest is outside its participation window',
       );
-    const bankQuestions = this.questionRepo && contest.problems?.length
+    const bankQuestions = this.questionRepo?.find && contest.problems?.length
       ? await this.questionRepo.find({ where: { id: In(contest.problems) } })
       : [];
     const questionById = new Map(bankQuestions.map((question) => [question.id, question]));
@@ -511,7 +511,7 @@ export class ContestsService {
     const answerIds = answers.map((answer) => String(answer.questionId));
     if (new Set(answerIds).size !== answerIds.length)
       throw new BadRequestException('Duplicate MCQ answers are not allowed');
-    const bankQuestions = this.questionRepo && contest.problems?.length
+    const bankQuestions = this.questionRepo?.find && contest.problems?.length
       ? await this.questionRepo.find({ where: { id: In(contest.problems) } })
       : [];
     const questionById = new Map(bankQuestions.map((question) => [question.id, question]));
