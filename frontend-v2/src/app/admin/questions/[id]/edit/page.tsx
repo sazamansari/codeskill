@@ -32,6 +32,49 @@ import AnalyticsSection from "../../create/_components/AnalyticsSection";
 import PublishingSection from "../../create/_components/PublishingSection";
 import { Spinner } from "@/components/ui/spinner";
 
+function normalizeLanguageCodeMap(value: unknown): Record<string, string> {
+  const result: Record<string, string> = {};
+
+  const normalizeLanguage = (language: string) => {
+    const raw = language.trim().toLowerCase();
+    if (["c++", "cpp", "cxx", "g++"].includes(raw)) return "cpp";
+    const key = raw.replace(/[\s_+.-]/g, "");
+    if (["cpp", "cxx", "gpp"].includes(key)) return "cpp";
+    if (["py", "python3"].includes(key)) return "python3";
+    if (["js", "node", "nodejs"].includes(key)) return "javascript";
+    return key;
+  };
+
+  const addEntry = (language: unknown, value: unknown) => {
+    if (typeof language !== "string" || !language.trim()) return;
+    const code =
+      typeof value === "string"
+        ? value
+        : value && typeof value === "object"
+        ? ["code", "sourceCode", "solution", "content"]
+            .map((field) => (value as Record<string, unknown>)[field])
+            .find((candidate): candidate is string => typeof candidate === "string")
+        : undefined;
+    if (typeof code === "string") {
+      result[normalizeLanguage(language)] = code;
+    }
+  };
+
+  if (Array.isArray(value)) {
+    value.forEach((entry) => {
+      if (!entry || typeof entry !== "object") return;
+      const record = entry as Record<string, unknown>;
+      addEntry(record.language ?? record.languageId ?? record.lang, record);
+    });
+  } else if (value && typeof value === "object") {
+    Object.entries(value as Record<string, unknown>).forEach(([language, code]) => {
+      addEntry(language, code);
+    });
+  }
+
+  return result;
+}
+
 function EditQuestionContent() {
   const router = useRouter();
   const params = useParams();
@@ -89,6 +132,12 @@ function EditQuestionContent() {
 
         const rawType = data.questionType || (Array.isArray(data.options) && data.options.length ? "MCQ" : "DSA");
         const qType = normalizeQuestionType(rawType, "DSA");
+        const isMcq = ["MCQ", "MULTIPLE_CHOICE", "TRUE_FALSE", "single_choice", "multiple_choice", "true_false"].includes(qType);
+        const savedSlug = data.url_slug || data.slug;
+        const slugFromTitle = String(data.title || data.question || "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/(^-|-$)/g, "");
         const storedVisibility = String(data.visibility || data.metadata?.visibility || "").trim().toLowerCase();
         const visibility = ["public", "published"].includes(storedVisibility) ? "Published" : storedVisibility === "private" ? "Private" : "Draft";
         const contestOnly = typeof data.contestOnly === "boolean" ? data.contestOnly : data.metadata?.contestOnly === true;
@@ -103,7 +152,7 @@ function EditQuestionContent() {
         const mappedState: any = {
           metadata: {
             title: data.title || data.question || "",
-            slug: data.slug || "",
+            slug: savedSlug || (isMcq ? slugFromTitle : ""),
             difficulty: (data.difficulty ? data.difficulty.charAt(0).toUpperCase() + data.difficulty.slice(1).toLowerCase() : "Easy"),
             categories: getTopicCategories(data),
             tags: data.tags || [],
@@ -126,15 +175,17 @@ function EditQuestionContent() {
             keywords: data.keywords || [],
           },
           statement: {
-            description: data.problemStatement || data.statement?.description || data.question || "",
+            description: ["MCQ", "MULTIPLE_CHOICE", "TRUE_FALSE", "single_choice", "multiple_choice", "true_false"].includes(qType)
+              ? data.question || data.title || ""
+              : data.problemStatement || data.statement?.description || data.question || "",
             inputFormat: data.inputFormat || data.statement?.inputFormat || "",
             outputFormat: data.outputFormat || data.statement?.outputFormat || "",
             constraints: constraintsString,
           },
           solutionExplanation: {
             content: data.explanation || "",
-            timeComplexity: "",
-            spaceComplexity: "",
+            timeComplexity: data.metadata?.timeComplexity || "",
+            spaceComplexity: data.metadata?.spaceComplexity || "",
           },
           sampleExamples: data.examples || data.statement?.samples || [],
           languages: {
@@ -148,12 +199,8 @@ function EditQuestionContent() {
             cpuLimit: data.config?.cpuLimit || 1,
             maxSourceCodeSize: data.config?.maxSourceCodeSize || 1048576,
           },
-          starterCode: (data.starterCode && typeof data.starterCode === "object") ? data.starterCode : {},
-          referenceSolution: (data.referenceSolutions && typeof data.referenceSolutions === "object")
-            ? data.referenceSolutions
-            : (data.referenceSolution && typeof data.referenceSolution === "object")
-            ? data.referenceSolution
-            : {},
+          starterCode: normalizeLanguageCodeMap(data.starterCode),
+          referenceSolution: normalizeLanguageCodeMap(data.referenceSolutions ?? data.referenceSolution),
           customChecker: {
             enabled: data.config?.hasCustomChecker || false,
             language: data.config?.customCheckerCode?.language || "cpp",
@@ -247,8 +294,9 @@ function EditQuestionContent() {
   };
 
   const handleValidate = () => {
-    if (!store.metadata.title.trim() || !store.metadata.slug.trim()) {
-      addToast("error", "Validation Failed", "Question Title and URL Slug are required.");
+    const isMcq = ["MCQ", "MULTIPLE_CHOICE", "TRUE_FALSE"].includes(questionType);
+    if (!store.metadata.title.trim() || !store.metadata.slug.trim() || (isMcq && !store.statement.description.trim())) {
+      addToast("error", "Validation Failed", isMcq ? "Title, URL Slug, and Question are required." : "Question Title and URL Slug are required.");
       scrollToSection("basic-info");
       return false;
     }
@@ -288,9 +336,10 @@ function EditQuestionContent() {
       const formattedConstraints = formatConstraints(store.statement.constraints);
 
       const payload: any = {
-        question: store.metadata.title,
+        question: ["MCQ", "MULTIPLE_CHOICE", "TRUE_FALSE"].includes(questionType) ? store.statement.description : store.metadata.title,
         title: store.metadata.title,
         slug: store.metadata.slug,
+        ...(["MCQ", "MULTIPLE_CHOICE", "TRUE_FALSE"].includes(questionType) ? { url_slug: store.metadata.slug } : {}),
         visibility,
         contestOnly: store.publishing.contestOnly,
         topic: store.metadata.categories[0] || "General",
@@ -317,7 +366,9 @@ function EditQuestionContent() {
         starterCode: Object.entries(store.starterCode).map(
           ([language, code]) => ({ language, code }),
         ),
-        referenceSolutions: store.referenceSolution,
+        referenceSolutions: Object.entries(store.referenceSolution)
+          .filter(([, sourceCode]) => sourceCode.trim())
+          .map(([language, sourceCode]) => ({ language, sourceCode })),
         testCases: store.testCases.map((tc) => ({
           ...tc,
           // The backend persists test case outputs as expectedOutput.
@@ -327,6 +378,8 @@ function EditQuestionContent() {
         memoryLimit: store.execution.memoryLimit,
         supportedLanguages: store.languages.supported,
         language: store.languages.default,
+        timeComplexity: store.solutionExplanation?.timeComplexity || "",
+        spaceComplexity: store.solutionExplanation?.spaceComplexity || "",
         // Legacy problem structure compatibility
         metadata: {
           ...store.metadata,

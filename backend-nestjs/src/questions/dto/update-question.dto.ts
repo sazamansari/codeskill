@@ -14,6 +14,16 @@ export class UpdateQuestionDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  timeComplexity?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  spaceComplexity?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
   question?: string;
 
   @ApiPropertyOptional()
@@ -157,6 +167,11 @@ export class UpdateQuestionDto {
   @IsOptional()
   @IsString()
   slug?: string;
+
+  @ApiPropertyOptional({ description: 'MCQ URL slug alias; stored in slug' })
+  @IsOptional()
+  @IsString()
+  url_slug?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

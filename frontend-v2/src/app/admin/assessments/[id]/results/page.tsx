@@ -26,6 +26,7 @@ import {
   Layers
 } from "lucide-react";
 import { adminAssessmentsAPI } from "@/config/api";
+import toast from "react-hot-toast";
 
 export default function AssessmentResultsPage({
   params,
@@ -41,6 +42,36 @@ export default function AssessmentResultsPage({
   const [viewMode, setViewMode] = useState<"candidates" | "all_attempts">("candidates");
   const [selectedCandidate, setSelectedCandidate] = useState<any | null>(null);
   const [modalTab, setModalTab] = useState<"proctoring" | "code" | "attempts">("proctoring");
+
+  const [downloadingReports, setDownloadingReports] = useState<string[]>([]);
+
+  const downloadReport = async (attempt: any) => {
+    const attemptId = attempt.id || attempt._id;
+    if (!attemptId) {
+      toast.error("This attempt has no report ID.");
+      return;
+    }
+    setDownloadingReports((current) => [...current, attemptId]);
+    try {
+      const response = await adminAssessmentsAPI.getAttemptReport(attemptId);
+      if (!response.data.type?.includes("application/pdf")) {
+        throw new Error("The server did not return a PDF report.");
+      }
+      const url = URL.createObjectURL(response.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `assessment-report-${attemptId}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      // Let the browser start reading the PDF before releasing its object URL.
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch {
+      toast.error("Could not download this report. Please try again.");
+    } finally {
+      setDownloadingReports((current) => current.filter((value) => value !== attemptId));
+    }
+  };
 
   const fetchResults = async () => {
     setIsLoading(true);
@@ -422,15 +453,16 @@ export default function AssessmentResultsPage({
                         </button>
                       </td>
                       <td className="p-3.5 text-center">
-                        <a
-                          href={`http://localhost:3001/reports/assessment-attempt/${att._id}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                        <button
+                          type="button"
+                          onClick={() => downloadReport(att)}
+                          disabled={downloadingReports.includes(att.id || att._id)}
+                          aria-busy={downloadingReports.includes(att.id || att._id)}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-primary text-primary-foreground hover:bg-primary/90 text-[11px] font-semibold rounded-lg shadow-sm transition-colors"
                           title="Download PDF Report"
                         >
-                          <Download className="w-3 h-3" /> PDF
-                        </a>
+                          <Download className="w-3 h-3" /> {downloadingReports.includes(att.id || att._id) ? "Loading…" : "PDF"}
+                        </button>
                       </td>
                       <td className="p-3.5 text-right font-mono text-[11px]">
                         {att.submittedAt ? new Date(att.submittedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "In Progress"}
@@ -522,15 +554,16 @@ export default function AssessmentResultsPage({
                         </button>
                       </td>
                       <td className="p-3.5 text-center">
-                        <a
-                          href={`http://localhost:3001/reports/assessment-attempt/${att._id}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                        <button
+                          type="button"
+                          onClick={() => downloadReport(att)}
+                          disabled={downloadingReports.includes(att.id || att._id)}
+                          aria-busy={downloadingReports.includes(att.id || att._id)}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-primary text-primary-foreground hover:bg-primary/90 text-[11px] font-semibold rounded-lg shadow-sm transition-colors"
                           title="Download PDF Report"
                         >
-                          <Download className="w-3 h-3" /> PDF
-                        </a>
+                          <Download className="w-3 h-3" /> {downloadingReports.includes(att.id || att._id) ? "Loading…" : "PDF"}
+                        </button>
                       </td>
                       <td className="p-3.5 text-right font-mono text-[11px]">
                         {att.submittedAt ? new Date(att.submittedAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "In Progress"}
@@ -569,11 +602,17 @@ export default function AssessmentResultsPage({
             </div>
 
             {/* Candidate Summary Pills */}
-            <div className="grid grid-cols-4 gap-2 text-center text-xs p-3 rounded-xl bg-muted/30 border border-border font-mono">
+            <div className={`grid ${selectedCandidate.proctoringPenalty && selectedCandidate.proctoringPenalty > 0 ? "grid-cols-5" : "grid-cols-4"} gap-2 text-center text-xs p-3 rounded-xl bg-muted/30 border border-border font-mono`}>
               <div>
-                <span className="text-[10px] text-muted-foreground uppercase font-bold">Best Score</span>
+                <span className="text-[10px] text-muted-foreground uppercase font-bold">Final Score</span>
                 <div className="font-bold text-foreground">{selectedCandidate.score} / {selectedCandidate.maxScore}</div>
               </div>
+              {selectedCandidate.proctoringPenalty && selectedCandidate.proctoringPenalty > 0 ? (
+                <div>
+                  <span className="text-[10px] text-rose-500 uppercase font-bold">Penalty</span>
+                  <div className="font-bold text-rose-500">-{selectedCandidate.proctoringPenalty}</div>
+                </div>
+              ) : null}
               <div>
                 <span className="text-[10px] text-muted-foreground uppercase font-bold">Accuracy</span>
                 <div className="font-bold text-foreground">{selectedCandidate.accuracy || 0}%</div>
@@ -647,8 +686,13 @@ export default function AssessmentResultsPage({
                           {getViolationIcon(v.type)}
                         </div>
                         <div>
-                          <div className="font-semibold text-foreground capitalize">
-                            {v.type ? v.type.replace(/_/g, " ") : "Proctoring Alert"}
+                          <div className="font-semibold text-foreground capitalize flex items-center gap-2">
+                            <span>{v.type ? v.type.replace(/_/g, " ") : "Proctoring Alert"}</span>
+                            {v.penaltyMarks !== undefined && Number(v.penaltyMarks) > 0 && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400 border border-rose-200 dark:border-rose-800">
+                                -{v.penaltyMarks} marks
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-muted-foreground mt-0.5">
                             {v.details || "Security incident recorded during exam session"}
