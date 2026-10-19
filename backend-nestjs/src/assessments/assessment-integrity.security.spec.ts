@@ -474,127 +474,172 @@ describe('Assessment Integrity & Server-Side Scoring (AUD-002, NEW-001, NEW-002,
     expect(JSON.stringify(result.questions)).not.toContain('PRIVATE');
   });
 
-  it('grades shuffled multiple-choice answers using the stored order, ignoring client mappings', async () => {
-    mockAssessmentRepo.findOne.mockResolvedValue(mockAssessment);
-    mockAttemptRepo.findOne.mockResolvedValue({
-      id: 'attempt-1', assessmentId, studentId: studentUser.id,
-      status: 'in_progress', startedAt: new Date(),
-      responses: [{ questionId: 'q-mcq-1', optionOrder: [2, 0, 1] }],
+    it('allows three resumes of the same attempt and rejects the fourth', async () => {
+      mockAssessmentRepo.findOne.mockResolvedValue({ ...mockAssessment, durationMinutes: 60 });
+      const activeAttempt = {
+        id: 'attempt-1', assessmentId, studentId: studentUser.id,
+        status: 'in_progress', startedAt: new Date(), questionOrder: [], responses: [], resumeCount: 0,
+      };
+      mockAttemptRepo.findOne.mockImplementation(async () => activeAttempt);
+      mockAttemptRepo.update.mockImplementation(async () => {
+        activeAttempt.resumeCount += 1;
+        return { affected: 1 };
+      });
+      mockQuestionRepo.find.mockResolvedValue([]);
+
+      for (let remaining = 2; remaining >= 0; remaining--) {
+        const result = await service.startStudentAttempt(assessmentId, studentUser);
+        expect(result.resumeAttemptsRemaining).toBe(remaining);
+        expect(result.startedAt).toBe(activeAttempt.startedAt);
+      }
+      await expect(service.startStudentAttempt(assessmentId, studentUser))
+        .rejects.toThrow('All 3 resume opportunities have been used');
+      expect(mockAttemptRepo.update).toHaveBeenCalledTimes(3);
     });
-    mockAttemptRepo.find.mockResolvedValue([]);
-    mockQuestionRepo.find.mockResolvedValue([
-      { id: 'q-mcq-1', questionType: 'multiple_choice', correctAnswers: [1, 2], marks: 5 },
-    ]);
 
-    const submitted = await service.submitAttempt(assessmentId, {
-      responses: [{ questionId: 'q-mcq-1', selectedAnswers: [0, 2], optionOrder: [0, 1, 2] }],
-    } as never, studentUser);
+    it('does not resume an attempt after its original timer expires', async () => {
+      mockAssessmentRepo.findOne.mockResolvedValue({ ...mockAssessment, durationMinutes: 60 });
+      mockAttemptRepo.findOne.mockResolvedValue({
+        id: 'attempt-1', assessmentId, studentId: studentUser.id,
+        status: 'in_progress', startedAt: new Date(Date.now() - 61 * 60_000), resumeCount: 0,
+      });
+      mockQuestionRepo.find.mockResolvedValue([]);
 
-    expect(submitted.result.score).toBe(5);
-    const savedResponse = mockAttemptRepo.save.mock.calls.at(-1)?.[0].responses[0];
-    expect(savedResponse.isCorrect).toBe(true);
-    expect(savedResponse.selectedAnswers).toEqual([2, 1]);
-    expect(savedResponse.optionOrder).toEqual([2, 0, 1]);
-  });
-
-  it('keeps server option mappings across partial progress saves', async () => {
-    mockAssessmentRepo.findOne.mockResolvedValue(mockAssessment);
-    const attempt = {
-      id: 'attempt-1', assessmentId, studentId: studentUser.id, status: 'in_progress',
-      responses: [
-        { questionId: 'q-mcq-1', selectedAnswer: -1, optionOrder: [1, 0, 2] },
-        { questionId: 'q-mcq-2', selectedAnswer: -1, optionOrder: [2, 0, 1] },
-      ],
-    };
-    mockAttemptRepo.findOne.mockResolvedValue(attempt);
-
-    await service.saveProgress(assessmentId, {
-      responses: [{ questionId: 'q-mcq-1', selectedAnswer: 0, optionOrder: [0, 1, 2] }],
-    } as never, studentUser);
-
-    expect(attempt.responses).toEqual(expect.arrayContaining([
-      expect.objectContaining({ questionId: 'q-mcq-1', selectedAnswer: 0, optionOrder: [1, 0, 2] }),
-      expect.objectContaining({ questionId: 'q-mcq-2', selectedAnswer: -1, optionOrder: [2, 0, 1] }),
-    ]));
-  });
-
-  it('rejects duplicate question responses in submission with BadRequestException (AUD-002)', async () => {
-    mockAssessmentRepo.findOne.mockResolvedValue(mockAssessment);
-    mockAttemptRepo.findOne.mockResolvedValue({
-      id: 'attempt-1',
-      assessmentId,
-      studentId: studentUser.id,
-      status: 'in_progress',
-      startedAt: new Date(),
+      await expect(service.startStudentAttempt(assessmentId, studentUser))
+        .rejects.toThrow('run out of time');
+      expect(mockAttemptRepo.update).not.toHaveBeenCalled();
     });
-    mockQuestionRepo.find.mockResolvedValue([
-      {
-        id: 'q-mcq-1',
-        questionType: 'single_choice',
-        marks: 5,
-        correctAnswer: 0,
-      },
-    ]);
 
-    await expect(
-      service.submitAttempt(
+    it('does not let retake replace an in-progress attempt', async () => {
+      mockAssessmentRepo.findOne.mockResolvedValue(mockAssessment);
+      mockAttemptRepo.findOne.mockResolvedValue({ id: 'attempt-1', status: 'in_progress' });
+
+      await expect(service.retakeStudentAttempt(assessmentId, studentUser))
+        .rejects.toThrow('already in progress');
+      expect(mockAttemptRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('grades shuffled multiple-choice answers using the stored order, ignoring client mappings', async () => {
+      mockAssessmentRepo.findOne.mockResolvedValue(mockAssessment);
+      mockAttemptRepo.findOne.mockResolvedValue({
+        id: 'attempt-1', assessmentId, studentId: studentUser.id,
+        status: 'in_progress', startedAt: new Date(),
+        responses: [{ questionId: 'q-mcq-1', optionOrder: [2, 0, 1] }],
+      });
+      mockAttemptRepo.find.mockResolvedValue([]);
+      mockQuestionRepo.find.mockResolvedValue([
+        { id: 'q-mcq-1', questionType: 'multiple_choice', correctAnswers: [1, 2], marks: 5 },
+      ]);
+
+      const submitted = await service.submitAttempt(assessmentId, {
+        responses: [{ questionId: 'q-mcq-1', selectedAnswers: [0, 2], optionOrder: [0, 1, 2] }],
+      } as never, studentUser);
+
+      expect(submitted.result.score).toBe(5);
+      const savedResponse = mockAttemptRepo.save.mock.calls.at(-1)?.[0].responses[0];
+      expect(savedResponse.isCorrect).toBe(true);
+      expect(savedResponse.selectedAnswers).toEqual([2, 1]);
+      expect(savedResponse.optionOrder).toEqual([2, 0, 1]);
+    });
+
+    it('keeps server option mappings across partial progress saves', async () => {
+      mockAssessmentRepo.findOne.mockResolvedValue(mockAssessment);
+      const attempt = {
+        id: 'attempt-1', assessmentId, studentId: studentUser.id, status: 'in_progress',
+        responses: [
+          { questionId: 'q-mcq-1', selectedAnswer: -1, optionOrder: [1, 0, 2] },
+          { questionId: 'q-mcq-2', selectedAnswer: -1, optionOrder: [2, 0, 1] },
+        ],
+      };
+      mockAttemptRepo.findOne.mockResolvedValue(attempt);
+
+      await service.saveProgress(assessmentId, {
+        responses: [{ questionId: 'q-mcq-1', selectedAnswer: 0, optionOrder: [0, 1, 2] }],
+      } as never, studentUser);
+
+      expect(attempt.responses).toEqual(expect.arrayContaining([
+        expect.objectContaining({ questionId: 'q-mcq-1', selectedAnswer: 0, optionOrder: [1, 0, 2] }),
+        expect.objectContaining({ questionId: 'q-mcq-2', selectedAnswer: -1, optionOrder: [2, 0, 1] }),
+      ]));
+    });
+
+    it('rejects duplicate question responses in submission with BadRequestException (AUD-002)', async () => {
+      mockAssessmentRepo.findOne.mockResolvedValue(mockAssessment);
+      mockAttemptRepo.findOne.mockResolvedValue({
+        id: 'attempt-1',
+        assessmentId,
+        studentId: studentUser.id,
+        status: 'in_progress',
+        startedAt: new Date(),
+      });
+      mockQuestionRepo.find.mockResolvedValue([
+        {
+          id: 'q-mcq-1',
+          questionType: 'single_choice',
+          marks: 5,
+          correctAnswer: 0,
+        },
+      ]);
+
+      await expect(
+        service.submitAttempt(
+          assessmentId,
+          {
+            responses: [
+              { questionId: 'q-mcq-1', selectedAnswer: 0 },
+              { questionId: 'q-mcq-1', selectedAnswer: 0 },
+            ],
+          } as never,
+          studentUser,
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('reverts attempt status from evaluating back to in_progress on code execution failure (ISSUE-DAT-001)', async () => {
+      const dto = codingAttempt();
+      mockExecutionService.runCode.mockRejectedValueOnce(
+        new PistonUnavailableError(),
+      );
+      await expect(
+        service.submitAttempt(assessmentId, dto as never, studentUser),
+      ).rejects.toBeInstanceOf(PistonUnavailableError);
+      // Verified that update was called to revert status to in_progress
+      expect(mockAttemptRepo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'attempt-1', status: 'evaluating' }),
+        expect.objectContaining({ status: 'in_progress' }),
+      );
+    });
+
+    it('reclaims stale evaluating attempt when evaluation lease expires (>60s) (ISSUE-DAT-001)', async () => {
+      const staleDate = new Date(Date.now() - 75_000); // 75 seconds ago
+      mockAttemptRepo.findOne.mockResolvedValueOnce({
+        id: 'attempt-stale-1',
+        assessmentId,
+        studentId: studentUser.id,
+        status: 'evaluating',
+        startedAt: staleDate,
+        updatedAt: staleDate,
+      });
+      mockQuestionRepo.find.mockResolvedValueOnce([
+        {
+          id: 'q-mcq-1',
+          questionType: 'single_choice',
+          marks: 5,
+          correctAnswer: 0,
+        },
+      ]);
+      const response = await service.submitAttempt(
         assessmentId,
         {
-          responses: [
-            { questionId: 'q-mcq-1', selectedAnswer: 0 },
-            { questionId: 'q-mcq-1', selectedAnswer: 0 },
-          ],
+          responses: [{ questionId: 'q-mcq-1', selectedAnswer: 0 }],
         } as never,
         studentUser,
-      ),
-    ).rejects.toThrow(BadRequestException);
-  });
-
-  it('reverts attempt status from evaluating back to in_progress on code execution failure (ISSUE-DAT-001)', async () => {
-    const dto = codingAttempt();
-    mockExecutionService.runCode.mockRejectedValueOnce(
-      new PistonUnavailableError(),
-    );
-    await expect(
-      service.submitAttempt(assessmentId, dto as never, studentUser),
-    ).rejects.toBeInstanceOf(PistonUnavailableError);
-    // Verified that update was called to revert status to in_progress
-    expect(mockAttemptRepo.update).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'attempt-1', status: 'evaluating' }),
-      expect.objectContaining({ status: 'in_progress' }),
-    );
-  });
-
-  it('reclaims stale evaluating attempt when evaluation lease expires (>60s) (ISSUE-DAT-001)', async () => {
-    const staleDate = new Date(Date.now() - 75_000); // 75 seconds ago
-    mockAttemptRepo.findOne.mockResolvedValueOnce({
-      id: 'attempt-stale-1',
-      assessmentId,
-      studentId: studentUser.id,
-      status: 'evaluating',
-      startedAt: staleDate,
-      updatedAt: staleDate,
+      );
+      expect(response.success).toBe(true);
+      expect(mockAttemptRepo.update).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'attempt-stale-1', status: 'evaluating' }),
+        expect.objectContaining({ status: 'in_progress' }),
+      );
     });
-    mockQuestionRepo.find.mockResolvedValueOnce([
-      {
-        id: 'q-mcq-1',
-        questionType: 'single_choice',
-        marks: 5,
-        correctAnswer: 0,
-      },
-    ]);
-    const response = await service.submitAttempt(
-      assessmentId,
-      {
-        responses: [{ questionId: 'q-mcq-1', selectedAnswer: 0 }],
-      } as never,
-      studentUser,
-    );
-    expect(response.success).toBe(true);
-    expect(mockAttemptRepo.update).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'attempt-stale-1', status: 'evaluating' }),
-      expect.objectContaining({ status: 'in_progress' }),
-    );
   });
-});
 
