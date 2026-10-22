@@ -309,7 +309,7 @@ it("practice Run checks samples and displays a run result without creating a sub
   fireEvent.click(
     await screen.findByRole("button", { name: "Run", exact: true }),
   );
-  await screen.findByText("Run successful");
+  await screen.findByText("Test cases passed");
   expect(screen.queryByTestId("practice-confetti")).not.toBeInTheDocument();
   await waitFor(() =>
     expect(runAPI.run).toHaveBeenCalledWith(

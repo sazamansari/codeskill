@@ -23,7 +23,7 @@ export function PracticeTestConsole({ controller: c, selectedIndex, onSelect, on
   const outcome = result?.results[index];
   const outputRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (busy || outcome) outputRef.current?.scrollIntoView({ block: "nearest", behavior: "auto" });
+    if (busy || outcome) outputRef.current?.scrollIntoView?.({ block: "nearest", behavior: "auto" });
   }, [busy, outcome]);
   const output = outcome?.output ?? outcome?.stdout ?? "";
   const error = outcome?.error || outcome?.stderr || "";

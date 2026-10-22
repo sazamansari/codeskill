@@ -98,6 +98,8 @@ export default function ProblemWorkspace({ params }: { params: Promise<{ id: str
   const [showLanguageDropdown, setShowLanguageDropdown] = useState(false);
   const [showEditorSettings, setShowEditorSettings] = useState(false);
   const [code, setCode] = useState<string>("");
+  const [hydratedDraftKey, setHydratedDraftKey] = useState<string | null>(null);
+  const draftReady = hydratedDraftKey === `${problem?.slug}:${language}`;
   const editorCode = hideEntryPoint(code, language)?.visibleCode ?? code;
   const [editorThemeName, setEditorThemeName] = useState("auto");
   const [editorFontSize, setEditorFontSize] = useState(14);
@@ -248,6 +250,7 @@ export default function ProblemWorkspace({ params }: { params: Promise<{ id: str
       const defaultCode = starterCode || LANGUAGES.find(l => l.id === language)?.defaultCode || "";
       setCode(defaultCode);
     }
+    setHydratedDraftKey(`${problem.slug}:${language}`);
   }, [problem, language]);
 
   // Load notes from localStorage
@@ -381,7 +384,7 @@ export default function ProblemWorkspace({ params }: { params: Promise<{ id: str
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [code, language, problem, isRunning, isSubmitting, languageEnabled, practiceCases.samples, practiceCases.customCases, practiceCases.mode, practiceKey]);
+  }, [code, language, problem, isRunning, isSubmitting, languageEnabled, draftReady, practiceCases.samples, practiceCases.customCases, practiceCases.mode, practiceKey]);
 
   const handleEditorMount = (editor: any, monaco: any) => {
     setEditorInst(editor);
@@ -513,7 +516,7 @@ export default function ProblemWorkspace({ params }: { params: Promise<{ id: str
   };
 
   const handleRun = useCallback(async () => {
-    if (!languageEnabled) return;
+    if (!languageEnabled || !draftReady) return;
     if (typeof window !== "undefined" && !localStorage.getItem("codeskill_token")) {
       setShowLoginModal(true);
       return;
@@ -571,10 +574,10 @@ export default function ProblemWorkspace({ params }: { params: Promise<{ id: str
       setIsRunning(false);
       setExecutionPhase(null);
     }
-  }, [code, language, problem, isRunning, isSubmitting, languageEnabled, practiceCases.samples, practiceCases.customCases, practiceCases.mode, practiceKey]);
+  }, [code, language, problem, isRunning, isSubmitting, languageEnabled, draftReady, practiceCases.samples, practiceCases.customCases, practiceCases.mode, practiceKey]);
 
   const handleSubmit = useCallback(async () => {
-    if (!languageEnabled) return;
+    if (!languageEnabled || !draftReady) return;
     if (typeof window !== "undefined" && !localStorage.getItem("codeskill_token")) {
       setShowLoginModal(true);
       return;
@@ -625,7 +628,7 @@ export default function ProblemWorkspace({ params }: { params: Promise<{ id: str
       setIsSubmitting(false);
       setExecutionPhase(null);
     }
-  }, [code, language, problem, isRunning, isSubmitting, languageEnabled, refreshProblemStats, refreshSubmissions]);
+  }, [code, language, problem, isRunning, isSubmitting, languageEnabled, draftReady, refreshProblemStats, refreshSubmissions]);
 
   const handleSaveNote = () => {
     if (!problem) return;
@@ -666,7 +669,7 @@ export default function ProblemWorkspace({ params }: { params: Promise<{ id: str
     }
   };
 
-  if (loading) {
+  if (loading || (problem && hydratedDraftKey === null)) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-background">
         <div className="flex flex-col items-center gap-4">
@@ -873,6 +876,16 @@ export default function ProblemWorkspace({ params }: { params: Promise<{ id: str
                           <PracticeSampleCases samples={displaySamples} />
                         </div>}
                         <details className={workspaceStyles.topics}><summary>Topics</summary><div>{Array.from(new Set<string>([...(problem.categories || []), ...(problem.tags || [])])).map(topic => <span key={topic}>{topic}</span>)}{!problem.categories?.length && !problem.tags?.length && <span>No topics added.</span>}</div></details>
+                        <details className={workspaceStyles.topics}>
+                          <summary>Statistics</summary>
+                          <div>
+                            {totalProblemSubmissions > 0 ? <>
+                              <span>{acceptanceRate}% acceptance</span>
+                              <span>{totalProblemSubmissions} submissions</span>
+                              {problemStats && <span>{problemStats.acceptedSolvers}/{problemStats.solvers} solved</span>}
+                            </> : <span>No submissions yet</span>}
+                          </div>
+                        </details>
                       </div>
                     )}
 
@@ -1335,11 +1348,11 @@ export default function ProblemWorkspace({ params }: { params: Promise<{ id: str
                 <Panel defaultSize={42} minSize={20} className="workspace-pane workspace-output-pane bg-card border border-border rounded-xl overflow-hidden flex flex-col shadow-sm">
                   <div className={workspaceStyles.consoleHeader}>
                     <div className={workspaceStyles.consoleActions}>
-            <Button onClick={handleRun} disabled={isRunning || isSubmitting || !languageEnabled} className={workspaceStyles.runAction}>
+            <Button onClick={handleRun} disabled={isRunning || isSubmitting || !languageEnabled || !draftReady} className={workspaceStyles.runAction}>
               {isRunning ? <Spinner className="w-4 h-4  animate-spin" /> : <Play className="w-4 h-4 " />}
               <span>Run</span>
             </Button>
-            <Button onClick={handleSubmit} disabled={isRunning || isSubmitting || !languageEnabled} className={workspaceStyles.submitAction}>
+            <Button onClick={handleSubmit} disabled={isRunning || isSubmitting || !languageEnabled || !draftReady} className={workspaceStyles.submitAction}>
               {isSubmitting ? <Spinner className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
               <span>Submit</span>
             </Button>

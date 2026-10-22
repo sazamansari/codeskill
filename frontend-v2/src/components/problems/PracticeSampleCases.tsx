@@ -26,7 +26,7 @@ export default function PracticeSampleCases({ samples, onLoad }: Props) {
   if (!samples.length) return <p className="text-xs text-muted-foreground leading-relaxed">No public examples are available. Use custom input to explore your solution.</p>;
   return <div className={styles.examples}>
     {samples.map((sample, index) => <section key={index} className={styles.example} aria-label={`Example ${index + 1}`}>
-      <div className={styles.exampleHeading}><h4>Example {index + 1}</h4>{onLoad && <button type="button" onClick={() => onLoad(sample, index)}><Terminal size={13} /> Load in console</button>}</div>
+      <div className={styles.exampleHeading}><h4>Example {index + 1}</h4>{onLoad && <button type="button" onClick={() => onLoad(sample, index)}><Terminal size={13} /> Load in Console</button>}</div>
       {(["input", "output"] as const).map(kind => {
         const key = `${index}-${kind}`, value = sample[kind] ?? "";
         return <div key={kind} className={styles.exampleValue}>
