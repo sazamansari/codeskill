@@ -202,7 +202,8 @@ export default function LockdownLaunchGate({
           </div>
 
           <p className="text-xs text-slate-400 mb-4">
-            If you do not have LockDown installed on this machine, download the verified release for your operating system:
+            If LockDown Browser doesn&apos;t open, download and run the installer for your operating system,
+            then select <strong>Launch in CodeSkill LockDown</strong> again.
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
