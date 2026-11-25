@@ -58,18 +58,31 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          FRONTEND_ORIGIN: ${{ vars.FRONTEND_ORIGIN || 'https://codeskill.com' }}
+          FRONTEND_ORIGIN: ${{ vars.FRONTEND_ORIGIN || 'https://codeskill.novaserve.cloud' }}
         with:
           projectPath: codeskill-lockdown
           args: ${{ matrix.platform == 'windows-latest' && '--bundles nsis' || '' }}
-          tagName: lockdown-v__VERSION__
+          tagName: ${{ startsWith(github.ref, 'refs/tags/lockdown-v') && github.ref_name || '' }}
           releaseName: 'CodeSkill LockDown v__VERSION__'
           releaseBody: 'Official secure examination browser release for CodeSkill assessments.'
           releaseDraft: false
           prerelease: false
 
+      - name: Smoke test installed Windows launch paths
+        if: matrix.platform == 'windows-latest' && !startsWith(github.ref, 'refs/tags/lockdown-v')
+        shell: pwsh
+        run: ./codeskill-lockdown/scripts/test-windows-launch.ps1
+
+      - name: Upload verified Windows installer for testing
+        if: matrix.platform == 'windows-latest' && !startsWith(github.ref, 'refs/tags/lockdown-v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: CodeSkill-LockDown-Windows
+          path: codeskill-lockdown/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
       - name: Standardize and Upload Windows NSIS Installer Asset
-        if: matrix.platform == 'windows-latest'
+        if: matrix.platform == 'windows-latest' && startsWith(github.ref, 'refs/tags/lockdown-v')
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -100,7 +113,7 @@ jobs:
           fi
 
       - name: Standardize and Upload macOS DMG Asset
-        if: matrix.platform == 'macos-latest'
+        if: matrix.platform == 'macos-latest' && startsWith(github.ref, 'refs/tags/lockdown-v')
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -131,7 +144,7 @@ jobs:
           fi
 
       - name: Standardize and Upload Linux Package Assets
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-22.04' && startsWith(github.ref, 'refs/tags/lockdown-v')
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

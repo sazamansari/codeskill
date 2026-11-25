@@ -564,23 +564,13 @@ pub fn lockdown_hardening_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .build()
 }
 
-pub fn run() {
+pub fn run() -> tauri::Result<()> {
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        // The single-instance plugin forwards Windows and Linux URLs to the deep-link plugin.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(window) = app.get_webview_window("exam-kiosk") {
                 let _ = window.set_focus();
                 let _ = window.unminimize();
-            }
-            for arg in argv {
-                let trimmed = arg.trim().trim_matches('"').trim_matches('\'');
-                let lower = trimmed.to_lowercase();
-                if lower.starts_with("codeskill-exam://")
-                    || lower.starts_with("codeskill-exam:")
-                    || lower.starts_with("codeskill-lockdown://")
-                    || lower.starts_with("codeskill-lockdown:")
-                {
-                    handle_deep_link_url(app, trimmed);
-                }
             }
         }))
         .plugin(tauri_plugin_deep_link::init())
@@ -679,8 +669,7 @@ pub fn run() {
             permissions_onboarding::complete_permission_onboarding,
             kiosk_os::exit_lockdown_app,
         ])
-        .build(tauri::generate_context!())
-        .expect("error while building CodeSkill LockDown application");
+        .build(tauri::generate_context!())?;
 
     app.run(|_app_handle, event| {
         match event {
@@ -690,4 +679,5 @@ pub fn run() {
             _ => {}
         }
     });
+    Ok(())
 }
