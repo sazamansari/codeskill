@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandLogo } from "@/components/BrandLogo";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { 
@@ -134,29 +135,10 @@ export function AdminSidebar({
           onClick={() => onMobileClose?.()}
           className="flex items-center gap-2.5 group select-none min-w-0"
         >
-          <div
-            className="relative w-9 h-9 rounded-xl overflow-hidden bg-slate-950 border border-border/80 shadow-xs flex items-center justify-center p-1 shrink-0 transition-transform duration-200 group-hover:scale-105"
-            title="CodeSkill"
-          >
-            <img
-              src="/icon.svg"
-              alt="CodeSkill Logo"
-              className="w-full h-full object-contain block"
-            />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-base font-black tracking-tight text-foreground leading-none">
-                Code<span className="text-emerald-700 dark:text-emerald-400">Skill</span>
-              </span>
-              <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded leading-none shadow-xs bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 border border-emerald-500/25">
-                {isTeacher ? "Teacher" : "Admin"}
-              </span>
-            </div>
-            <p className="text-[10px] font-semibold text-muted-foreground tracking-wide mt-1 truncate">
-              Department of Skill Development
-            </p>
-          </div>
+          <BrandLogo className="w-[112px]" />
+          <span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+            {isTeacher ? "Teacher" : "Admin"}
+          </span>
         </Link>
 
         {isMobileView && (

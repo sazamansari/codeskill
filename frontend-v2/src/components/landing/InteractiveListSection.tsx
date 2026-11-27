@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import InteractiveListPreview, { InteractiveListItem } from "@/components/ui/interactive-list-preview";
-import { Sparkles, Terminal } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
 const PLATFORM_MODULES: InteractiveListItem[] = [
@@ -93,9 +92,6 @@ export function InteractiveListSection() {
         
         {/* Section Heading */}
         <div className="mx-auto mb-10 max-w-3xl space-y-3 text-center sm:mb-12">
-          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-white/75 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-emerald-800 shadow-sm backdrop-blur-lg dark:border-emerald-900 dark:bg-slate-900/75 dark:text-emerald-300">
-            <span># INTERACTIVE ASSESSMENT MATRIX</span>
-          </div>
 
           <h2 className="text-3xl font-bold tracking-tight text-slate-950 dark:text-white sm:text-4xl lg:text-5xl">
             Engineered For High-Stakes Evaluation
@@ -109,20 +105,6 @@ export function InteractiveListSection() {
         {/* Center List / Terminal Container (Dark background for crisp readability) */}
         <div className="overflow-hidden rounded-2xl border border-white/85 bg-white/70 shadow-[0_24px_70px_-44px_rgba(15,23,42,0.35)] backdrop-blur-2xl transition-all dark:border-slate-700/80 dark:bg-slate-900/65">
           
-          {/* Terminal Topbar */}
-          <div className="flex items-center justify-between border-b border-slate-200/80 bg-white/70 px-5 py-3.5 dark:border-slate-700/80 dark:bg-slate-900/60 sm:px-6">
-            <div className="flex items-center gap-2">
-              <div className="w-2.5 h-2.5 rounded-full bg-red-500" />
-              <div className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-              <div className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-              <span className="ml-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">codeskill-engine://modules/preview</span>
-            </div>
-            <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-              <Terminal className="w-3.5 h-3.5 text-neutral-400" />
-              <span>GSAP Motion Accelerated</span>
-            </div>
-          </div>
-
           {/* Interactive Table (No inner image obscuring rows) */}
           <InteractiveListPreview
             items={PLATFORM_MODULES}

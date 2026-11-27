@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandLogo } from "@/components/BrandLogo";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 
@@ -416,16 +417,7 @@ export default function AssessmentBriefing({ id, adminPreview = false }: {
         <div className="bg-card text-card-foreground border border-border rounded-lg p-6 sm:p-8 space-y-6 shadow-xs">
           {/* Institutional Branding Header */}
           <div className="flex items-center gap-3 pb-4 border-b border-border">
-            <div className="w-10 h-10 rounded-md overflow-hidden bg-white shrink-0 border border-border p-0.5 flex items-center justify-center">
-              <img
-                src="https://images.seeklogo.com/logo-png/43/1/chandigarh-university-cu-logo-png_seeklogo-432515.png"
-                alt="Chandigarh University"
-                className="w-full h-full object-contain"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src = "/cu-logo.png";
-                }}
-              />
-            </div>
+            <BrandLogo className="w-24 sm:w-28" />
             <div>
               <p className="text-xs font-bold text-foreground leading-tight">Chandigarh University</p>
               <p className="text-[10px] text-primary font-semibold uppercase tracking-wider">Official Assessment & Examination Portal</p>

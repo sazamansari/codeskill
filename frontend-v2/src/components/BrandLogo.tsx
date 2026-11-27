@@ -1,25 +1,22 @@
-import React from 'react';
+import Image from "next/image";
 
 interface BrandLogoProps {
-  className?: string; // Container className (e.g. for sizing: w-12 h-12)
-  src?: string;       // Optional custom source, defaults to CU logo
+  className?: string;
   alt?: string;
-  imageClassName?: string;
 }
 
-export function BrandLogo({ 
-  className = "w-12 h-12", 
-  src = "/cu-logo.png",
-  alt = "University Logo",
-  imageClassName = ""
+export function BrandLogo({
+  className = "w-36",
+  alt = "Chandigarh University CodeSkill",
 }: BrandLogoProps) {
   return (
-    <div className={`relative shrink-0 flex items-center justify-center ${className}`}>
-      <img
-        src={src}
-        alt={alt}
-        className={`w-full h-full object-contain object-center ${imageClassName}`}
-      />
-    </div>
+    <Image
+      src="/codeskill-cu-logo.svg"
+      alt={alt}
+      width={824}
+      height={344}
+      unoptimized
+      className={`block h-auto max-w-full shrink-0 dark:rounded-md dark:bg-white ${className}`}
+    />
   );
 }

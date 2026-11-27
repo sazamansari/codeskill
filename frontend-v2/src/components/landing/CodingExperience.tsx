@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { CheckCircle2, Play, Code2, Sparkles, Terminal } from "lucide-react";
+import { CheckCircle2, Play, Sparkles, Terminal } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
 const CODE_RENDERERS: Record<string, React.ReactNode> = {
@@ -403,10 +403,6 @@ export function CodingExperience() {
         
         {/* Section Header */}
         <div className="text-center max-w-xl mx-auto space-y-2.5">
-          <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full border border-border bg-muted/60 text-foreground text-xs font-semibold uppercase tracking-wider">
-            <Code2 className="w-3.5 h-3.5 text-primary" />
-            <span>Online Judge</span>
-          </div>
 
           <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-foreground">
             Code. Run. Improve.

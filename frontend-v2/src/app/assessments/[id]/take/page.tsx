@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandLogo } from "@/components/BrandLogo";
 import { useEffect, useState, useRef, use, useCallback, Fragment, useMemo, useContext } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { enterDocumentFullscreen, fullscreenEvents, isDocumentFullscreen } from "@/lib/fullscreen";
@@ -2674,17 +2675,7 @@ export default function TakeAssessmentPage({
             if (window.matchMedia("(min-width: 1024px)").matches) setSidebarCollapsed(value => !value);
             else setMobileSidebarOpen(value => !value);
           }} className="rounded-lg border border-border p-2 hover:bg-muted"><PanelLeft className="size-4" /></button>
-          {/* CU Official Logo */}
-          <div className="w-9 h-9 rounded-xl overflow-hidden bg-muted/40 shrink-0 border border-border p-1 flex items-center justify-center">
-            <img
-              src="https://images.seeklogo.com/logo-png/43/1/chandigarh-university-cu-logo-png_seeklogo-432515.png"
-              alt="Chandigarh University"
-              className="w-full h-full object-contain"
-              onError={(e) => {
-                (e.target as HTMLImageElement).src = "/cu-logo.png";
-              }}
-            />
-          </div>
+          <BrandLogo className="hidden w-24 sm:block" />
           <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary border border-primary/20 flex items-center justify-center font-bold text-xs font-mono shadow-xs">
             Q{currentIndex + 1}
           </div>

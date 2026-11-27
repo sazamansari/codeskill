@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandLogo } from "@/components/BrandLogo";
 import { useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -114,41 +115,9 @@ export default function AdminLoginPage() {
         <div className="w-full max-w-[420px] flex flex-col gap-6 mx-auto px-4 sm:px-0">
           {/* Admin Login Box */}
           <div className="rounded-3xl border border-border/70 bg-card/60 backdrop-blur-sm p-6 sm:p-8 shadow-sm transition-all space-y-6">
-            {/* Dual Co-Branding Header: CodeSkill Admin Logo | CU Logo */}
-            <div className="flex items-center justify-center gap-3 sm:gap-4 select-none pt-1">
-              {/* 1. Chandigarh University Logo (Enlarged) - FIRST */}
-              <div
-                className="h-[54px] sm:h-[62px] px-3.5 py-1.5 rounded-2xl overflow-hidden bg-white border border-border/80 shadow-xs flex items-center justify-center shrink-0 transition-transform duration-200 hover:scale-105"
-                title="Chandigarh University"
-              >
-                <img
-                  src="/cu-logo-tight.png"
-                  alt="Chandigarh University"
-                  className="h-full w-auto object-contain"
-                />
-              </div>
-
-              {/* Divider */}
-              <div className="h-9 sm:h-11 w-[1px] bg-border/80 shrink-0" aria-hidden="true" />
-
-              {/* 2. CodeSkill Logo + Wordmark - SECOND */}
-              <Link
-                href="/"
-                className="inline-flex items-center gap-2.5 group transition-transform duration-200 hover:scale-[1.02]"
-                title="CodeSkill Home"
-              >
-                <div className="relative w-11 h-11 sm:w-12 sm:h-12 rounded-2xl overflow-hidden border border-black/10 dark:border-white/15 bg-background shadow-xs flex items-center justify-center p-0.5 group-hover:scale-105 transition-transform duration-200">
-                  <img
-                    src="/icon.svg"
-                    alt="CodeSkill Logo"
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-                <span className="font-bold text-2xl sm:text-[26px] tracking-tight leading-none text-foreground font-sans">
-                  CodeSkill
-                </span>
-              </Link>
-            </div>
+            <Link href="/" className="mx-auto block w-fit rounded-md">
+              <BrandLogo className="w-52 sm:w-60" />
+            </Link>
 
             <div className="space-y-1.5 text-center flex flex-col items-center">
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground text-center">

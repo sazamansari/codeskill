@@ -41,7 +41,8 @@ describe('Navbar Component', () => {
     render(<Navbar />);
 
     // Brand logo
-    expect(screen.getByText('CodeSkill')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Chandigarh University CodeSkill' })).toHaveAttribute('href', '/');
+    expect(screen.getByRole('img', { name: 'Chandigarh University CodeSkill' })).toHaveAttribute('src', '/codeskill-cu-logo.svg');
 
     // 5 Core Navigation Links
     expect(screen.getByRole('link', { name: 'Problems', exact: true })).toHaveAttribute('href', '/problems');

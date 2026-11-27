@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandLogo } from "@/components/BrandLogo";
 import { useEffect, useState, use } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -339,16 +340,7 @@ export default function AssessmentResultPage({
           {/* Institutional Branding Header */}
           <div className="flex items-center justify-between pb-4 mb-4 border-b border-border gap-4">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-md overflow-hidden bg-white shrink-0 border border-slate-200 p-0.5 flex items-center justify-center">
-                <img
-                  src="https://images.seeklogo.com/logo-png/43/1/chandigarh-university-cu-logo-png_seeklogo-432515.png"
-                  alt="Chandigarh University"
-                  className="w-full h-full object-contain"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).src = "/cu-logo.png";
-                  }}
-                />
-              </div>
+              <BrandLogo className="w-24 sm:w-28" />
               <div>
                 <p className="text-xs font-bold text-foreground leading-tight">Chandigarh University</p>
                 <p className="text-[10px] text-primary font-semibold uppercase tracking-wider">Official Examination Scorecard</p>
