@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandLogo } from "@/components/BrandLogo";
 import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -63,17 +64,6 @@ export default function AppLoginPage() {
         scale: 0.97,
         duration: 0.75,
       })
-      .from(".gsap-header-cu", {
-        x: -16,
-        opacity: 0,
-        scale: 0.9,
-        duration: 0.55,
-      }, "-=0.45")
-      .from(".gsap-header-divider", {
-        scaleY: 0,
-        opacity: 0,
-        duration: 0.35,
-      }, "-=0.35")
       .from(".gsap-header-codeskill", {
         x: 16,
         opacity: 0,
@@ -211,41 +201,9 @@ export default function AppLoginPage() {
             {/* Top decorative hairline accent */}
             <div className="absolute top-0 inset-x-0 h-[2px] bg-gradient-to-r from-transparent via-emerald-500/60 to-transparent" />
 
-            {/* Dual Co-Branding Header: CU Logo FIRST | CodeSkill Logo */}
-            <div className="flex items-center justify-center gap-3 sm:gap-4 select-none pt-1">
-              {/* 1. Chandigarh University Logo (Enlarged) - FIRST */}
-              <div
-                className="gsap-header-cu h-[54px] sm:h-[62px] px-3.5 py-1.5 rounded-2xl overflow-hidden bg-white border border-border/80 shadow-xs flex items-center justify-center shrink-0 transition-transform duration-200 hover:scale-105"
-                title="Chandigarh University"
-              >
-                <img
-                  src="/cu-logo-tight.png"
-                  alt="Chandigarh University"
-                  className="h-full w-auto object-contain"
-                />
-              </div>
-
-              {/* Divider */}
-              <div className="gsap-header-divider h-9 sm:h-11 w-[1px] bg-border/80 shrink-0 origin-center" aria-hidden="true" />
-
-              {/* 2. CodeSkill Logo + Wordmark - SECOND */}
-              <Link
-                href="/"
-                className="gsap-header-codeskill inline-flex items-center gap-2.5 group transition-transform duration-200 hover:scale-[1.02]"
-                title="CodeSkill Home"
-              >
-                <div className="relative w-11 h-11 sm:w-12 sm:h-12 rounded-2xl overflow-hidden border border-black/10 dark:border-white/15 bg-background shadow-xs flex items-center justify-center p-0.5 group-hover:scale-105 transition-transform duration-200">
-                  <img
-                    src="/icon.svg"
-                    alt="CodeSkill Logo"
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-                <span className="font-bold text-2xl sm:text-[26px] tracking-tight leading-none text-foreground font-sans">
-                  CodeSkill
-                </span>
-              </Link>
-            </div>
+            <Link href="/" className="gsap-header-codeskill mx-auto block w-fit rounded-md">
+              <BrandLogo className="w-52 sm:w-60" />
+            </Link>
 
             <div className="gsap-welcome-text space-y-1.5 text-center flex flex-col items-center">
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground text-center">

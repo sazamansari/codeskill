@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandLogo } from "@/components/BrandLogo";
 import { motion, useScroll, useMotionValueEvent, AnimatePresence } from "framer-motion";
 import { useState, useEffect } from "react";
 import Link from "next/link";
@@ -122,64 +123,8 @@ export function Navbar({ assessmentPreview = false }: { assessmentPreview?: bool
             className="absolute top-0 left-1/2 -translate-x-1/2 h-[1.5px] w-[65%] max-w-[640px] bg-gradient-to-r from-transparent via-indigo-500/40 dark:via-indigo-400/50 via-pink-500/30 to-transparent pointer-events-none rounded-full"
           />
 
-          {/* 1. LEFT — BRAND (CU Logo first & bigger, followed by CodeSkill) */}
-          <Link href="/" className="flex items-center gap-2 sm:gap-2.5 group shrink-0 select-none">
-            {/* Chandigarh University Logo Badge (Enlarged & Prominent) */}
-            <div
-              className="flex items-center h-[40px] sm:h-[44px] px-2.5 sm:px-3 py-1 rounded-xl bg-white border border-black/10 dark:border-white/15 shadow-xs shrink-0 transition-transform duration-200 group-hover:scale-[1.03]"
-              title="Chandigarh University"
-            >
-              <img
-                src="/cu-logo-tight.png"
-                alt="Chandigarh University"
-                className="h-full w-auto object-contain block max-h-[34px] sm:max-h-[37px]"
-              />
-            </div>
-
-            {/* Elegant Divider */}
-            <span
-              className="inline-block h-6 sm:h-7 w-[1.5px] bg-black/15 dark:bg-white/15 shrink-0 mx-0.5"
-              aria-hidden="true"
-            />
-
-            {/* CodeSkill Primary Logo Icon */}
-            <div className="relative w-8 h-8 rounded-lg overflow-hidden bg-slate-950 border border-black/10 dark:border-white/15 shadow-xs flex items-center justify-center p-1 group-hover:scale-105 group-hover:shadow-md transition-all duration-300 z-10 shrink-0">
-              <svg viewBox="0 0 160 160" className="w-full h-full" fill="none">
-                <polygon
-                  points="80,10 145,45 145,115 80,150 15,115 15,45"
-                  fill="#0F172A"
-                  stroke="#FFFFFF"
-                  strokeWidth="8"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M60 62 L40 80 L60 98"
-                  stroke="#FFFFFF"
-                  strokeWidth="10"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M85 55 L75 105"
-                  stroke="#FFFFFF"
-                  strokeWidth="10"
-                  strokeLinecap="round"
-                />
-                <path
-                  d="M100 62 L120 80 L100 98"
-                  stroke="#38BDF8"
-                  strokeWidth="10"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </div>
-
-            <div className="flex items-center">
-              <span className="font-extrabold text-[17px] sm:text-[18px] tracking-tight leading-none text-foreground group-hover:text-primary transition-colors">
-                CodeSkill
-              </span>
-            </div>
+          <Link href="/" className="flex shrink-0 items-center rounded-md">
+            <BrandLogo className="w-[106px] sm:w-[116px]" />
           </Link>
 
           {/* 2. CENTER — NAVIGATION (Desktop 1024px and above) */}
@@ -316,13 +261,7 @@ export function Navbar({ assessmentPreview = false }: { assessmentPreview?: bool
               className="fixed top-[66px] sm:top-[70px] right-3 sm:right-6 z-50 w-[calc(100vw-24px)] sm:w-[360px] max-w-sm max-h-[calc(100vh-85px)] overflow-y-auto bg-background/98 dark:bg-card/95 backdrop-blur-2xl border border-black/10 dark:border-white/12 rounded-2xl p-3.5 sm:p-4 shadow-[0_20px_50px_rgba(0,0,0,0.18)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.65)] flex flex-col gap-3 lg:hidden"
             >
               <div className="flex items-center justify-between px-2.5 py-1.5 pb-2.5 border-b border-black/8 dark:border-white/10">
-                <div className="h-7 px-2 py-0.5 rounded-lg bg-white border border-black/10 dark:border-white/15 shadow-2xs flex items-center">
-                  <img
-                    src="/cu-logo-tight.png"
-                    alt="Chandigarh University"
-                    className="h-full w-auto object-contain block"
-                  />
-                </div>
+                <BrandLogo className="w-[106px]" />
               </div>
 
               <div className="flex flex-col gap-1">

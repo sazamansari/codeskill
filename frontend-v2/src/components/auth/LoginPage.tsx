@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandLogo } from "@/components/BrandLogo";
 import { Building2, ShieldCheck, Quote } from "lucide-react";
 import Image from "next/image";
 import { LoginForm, LoginFormValues } from "./LoginForm";
@@ -87,16 +88,7 @@ export function LoginPage({ redirectUrl = "/dashboard" }: LoginPageProps) {
 
           {/* Header */}
           <div className="flex flex-col">
-            <div className="w-24 h-24 bg-card border border-border rounded-2xl p-2.5 flex items-center justify-center mb-6 shadow-sm">
-              <img
-                src="https://images.seeklogo.com/logo-png/43/1/chandigarh-university-cu-logo-png_seeklogo-432515.png"
-                alt="Logo"
-                className="w-full h-full object-contain"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src = "/cu-logo.png";
-                }}
-              />
-            </div>
+            <BrandLogo className="mb-6 w-44" />
             <h2 className="text-2xl font-bold tracking-tight text-foreground mb-2">
               Welcome back
             </h2>

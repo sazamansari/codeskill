@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandLogo } from "@/components/BrandLogo";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { 
@@ -98,16 +99,7 @@ export default function AdminAssessmentsPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl overflow-hidden bg-card shrink-0 border border-border p-1 flex items-center justify-center shadow-xs">
-              <img
-                src="https://images.seeklogo.com/logo-png/43/1/chandigarh-university-cu-logo-png_seeklogo-432515.png"
-                alt="Chandigarh University"
-                className="w-full h-full object-contain"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src = "/cu-logo.png";
-                }}
-              />
-            </div>
+            <BrandLogo className="w-24 sm:w-28" />
             <div>
               <h1 className="text-xl font-bold tracking-tight text-foreground">
                 Assessments & Examinations

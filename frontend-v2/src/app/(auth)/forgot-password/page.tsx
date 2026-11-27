@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandLogo } from "@/components/BrandLogo";
 import Link from "next/link";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
@@ -101,11 +102,8 @@ export default function ForgotPasswordPage() {
 
         <div className="w-full max-w-[420px] flex flex-col gap-6 my-auto py-8 bg-card border border-border p-8 rounded-2xl shadow-xl">
           
-          {/* Mobile Logo Header */}
-          <div className="flex lg:hidden flex-col items-center text-center mb-2">
-            <div className="w-12 h-12 rounded-xl flex items-center justify-center mb-4 shadow-lg shadow-black/5 bg-card border border-border">
-              <img src="/logo-dark.svg" alt="CodeSkill Logo" className="w-8 h-8 object-contain" />
-            </div>
+          <div className="flex justify-center">
+            <BrandLogo className="w-44 sm:w-52" />
           </div>
 
           <div className="mb-2 text-center">

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Terminal, Cpu, ShieldCheck, Zap } from "lucide-react";
+import { Cpu, ShieldCheck, Zap } from "lucide-react";
 
 interface LanguageSpec {
   name: string;
@@ -70,11 +70,6 @@ export function SupportedLanguages() {
         
         {/* Section Header */}
         <div className="text-center max-w-2xl mx-auto space-y-2.5">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-neutral-100 dark:bg-neutral-800 border border-border text-[11px] font-mono text-neutral-600 dark:text-neutral-300">
-            <Terminal className="w-3.5 h-3.5 text-neutral-500" />
-            <span>Polyglot Execution Engine</span>
-          </div>
-
           <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
             One platform. Multiple languages. Instant evaluation.
           </h2>

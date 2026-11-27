@@ -1,10 +1,10 @@
 'use client';
 
+import { BrandLogo } from "@/components/BrandLogo";
 import React from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 import Link from 'next/link';
 import { motion, useReducedMotion } from 'framer-motion';
-import { GraduationCap, ShieldCheck } from 'lucide-react';
 
 export interface FooterLink {
   title: string;
@@ -92,7 +92,7 @@ const defaultFooterLinks: FooterSection[] = [
 export function FooterSectionView({
   sections = defaultFooterLinks,
   brandName = 'CodeSkill',
-  tagline = 'Standardized examination portal and algorithmic skill-building platform engineered for developers, students, and technical evaluations.',
+  tagline = 'Practice coding and take assessments with Chandigarh University.',
   className = '',
 }: FooterSectionProps) {
   return (
@@ -103,63 +103,15 @@ export function FooterSectionView({
 
       <div className="grid w-full gap-8 xl:grid-cols-3 xl:gap-8">
         <AnimatedContainer className="space-y-4">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl overflow-hidden bg-slate-950 border border-primary/30 shadow-xs flex items-center justify-center p-1.5 shrink-0 mt-0.5">
-              <svg viewBox="0 0 160 160" className="w-full h-full" fill="none">
-                <polygon
-                  points="80,10 145,45 145,115 80,150 15,115 15,45"
-                  fill="#0F172A"
-                  stroke="#C8102E"
-                  strokeWidth="8"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M60 62 L40 80 L60 98"
-                  stroke="#FFFFFF"
-                  strokeWidth="10"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M85 55 L75 105"
-                  stroke="#C8102E"
-                  strokeWidth="10"
-                  strokeLinecap="round"
-                />
-                <path
-                  d="M100 62 L120 80 L100 98"
-                  stroke="#38BDF8"
-                  strokeWidth="10"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </div>
-
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-extrabold text-xl text-foreground tracking-tight">
-                  {brandName}
-                </span>
-                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
-                  by Chandigarh University
-                </span>
-              </div>
-              <p className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                <GraduationCap className="w-3.5 h-3.5 text-primary shrink-0" />
-                <span>Department of Skill Development &amp; Lab</span>
-              </p>
-            </div>
-          </div>
-
-          <p className="text-xs text-muted-foreground leading-relaxed max-w-sm">
+          <Link href="/" className="inline-flex rounded-md">
+            <BrandLogo alt={`${brandName} by Chandigarh University`} className="w-44" />
+          </Link>
+          <p className="text-xs font-medium text-muted-foreground">
+            Department of Skill Development &amp; Lab
+          </p>
+          <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
             {tagline}
           </p>
-
-          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-muted/60 text-muted-foreground border border-border text-[11px] font-medium">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-            <span>Proctored &amp; Verified Examination Infrastructure</span>
-          </div>
         </AnimatedContainer>
 
         <div className="mt-8 grid grid-cols-2 gap-8 md:grid-cols-4 xl:col-span-2 xl:mt-0">
