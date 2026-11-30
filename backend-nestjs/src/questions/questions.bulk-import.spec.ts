@@ -1,7 +1,8 @@
 jest.mock('@nestjs/typeorm', () => ({ InjectRepository: () => () => {} }));
 
 import { QuestionsService } from './questions.service';
-import * as xlsx from 'xlsx';
+import * as ExcelJS from 'exceljs';
+import { parseCsvMatrix } from '../common/spreadsheet/spreadsheet.util';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -51,15 +52,21 @@ describe('Questions Bulk Import & Merge Strategy', () => {
     );
   });
 
-  const createWorkbookBuffer = (rows: Record<string, any>[]): Buffer => {
-    const ws = xlsx.utils.json_to_sheet(rows);
-    const wb = xlsx.utils.book_new();
-    xlsx.utils.book_append_sheet(wb, ws, 'Questions');
-    return xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  const createWorkbookBuffer = async (rows: Record<string, any>[]): Promise<Buffer> => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Questions');
+    if (rows.length > 0) {
+      const headers = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
+      ws.addRow(headers);
+      for (const row of rows) {
+        ws.addRow(headers.map((h) => (row[h] === undefined ? '' : row[h])));
+      }
+    }
+    return Buffer.from(await wb.xlsx.writeBuffer());
   };
 
   it('imports complete coding workbook columns through preview and commit', async () => {
-    const buffer = createWorkbookBuffer([{
+    const buffer = await createWorkbookBuffer([{
       title: 'Valid Parentheses',
       slug: 'valid-parentheses',
       question_type: 'coding',
@@ -143,8 +150,7 @@ describe('Questions Bulk Import & Merge Strategy', () => {
   it('accepts coding CSVs with Excel-width empty trailing columns and blank rows', async () => {
     const template = readFileSync(join(process.cwd(), '..', 'frontend-v2', 'public', 'templates',
       'chandigarh_university_coding_questions_template.csv'));
-    const workbook = xlsx.read(template, { type: 'buffer' });
-    const rows = xlsx.utils.sheet_to_json<string[]>(workbook.Sheets[workbook.SheetNames[0]], { header: 1 });
+    const rows = await parseCsvMatrix(template);
     const csv = [...rows, ...Array.from({ length: 12 }, () => [] as string[])].map(row =>
       Array.from({ length: 16384 }, (_, index) => `"${String(row[index] ?? '').replace(/"/g, '""')}"`).join(','),
     ).join('\n');
@@ -212,7 +218,7 @@ describe('Questions Bulk Import & Merge Strategy', () => {
       },
     ];
 
-    const buffer = createWorkbookBuffer(rows);
+    const buffer = await createWorkbookBuffer(rows);
     const result = await service.parseAndValidateQuestionsImport(buffer);
 
     expect(result.summary.exactDuplicateCount).toBe(1);

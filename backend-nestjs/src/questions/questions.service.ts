@@ -14,7 +14,10 @@ import { UpdateQuestionDto } from './dto/update-question.dto';
 import { QueryQuestionsDto } from './dto/query-questions.dto';
 import { CreateQuestionBankDto } from './dto/create-question-bank.dto';
 import { CacheService } from '../redis/cache.service';
-import * as XLSX from 'xlsx';
+import {
+  loadSpreadsheetSheetsFromBuffer,
+  type LoadedSpreadsheetSheets,
+} from '../common/spreadsheet/spreadsheet.util';
 import * as crypto from 'crypto';
 
 @Injectable()
@@ -1014,17 +1017,16 @@ export class QuestionsService {
     sheetName?: string,
     requireSheetSelection = false,
   ) {
-    const workbook = XLSX.read(fileBuffer, {
-      type: 'buffer',
-      cellFormula: false,
-      cellHTML: false,
-      cellNF: false,
-      cellStyles: false,
-      sheetStubs: false,
-      raw: true,
-      dense: true,
-    });
-    const sheetNames = (workbook.SheetNames || []).filter(
+    let loaded: LoadedSpreadsheetSheets;
+    try {
+      loaded = await loadSpreadsheetSheetsFromBuffer(fileBuffer);
+    } catch (e: any) {
+      if (e instanceof BadRequestException) throw e;
+      throw new BadRequestException(
+        'Unable to parse spreadsheet file: ' + e.message,
+      );
+    }
+    const sheetNames = (loaded.sheetNames || []).filter(
       (s) => s && !['__proto__', 'constructor', 'prototype'].includes(s.trim().toLowerCase()),
     );
     if (!sheetNames.length) {
@@ -1054,8 +1056,7 @@ export class QuestionsService {
       };
     }
 
-    const worksheet = workbook.Sheets[selectedSheet];
-    const rawParsed: any[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+    const rawParsed: any[] = loaded.getSheetObjects(selectedSheet);
 
     if (!rawParsed || rawParsed.length === 0) {
       throw new BadRequestException(

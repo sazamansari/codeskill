@@ -74,6 +74,7 @@
     "class-validator": "^0.15.1",
     "compression": "^1.8.1",
     "dotenv": "17.4.1",
+    "exceljs": "^4.4.0",
     "google-auth-library": "^10.9.0",
     "graphql": "^16.14.2",
     "helmet": "^8.2.0",
@@ -94,8 +95,7 @@
     "socket.io": "^4.8.4",
     "typeorm": "^1.1.1",
     "uuid": "^14.0.3",
-    "winston": "^3.19.0",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+    "winston": "^3.19.0"
   },
   "overrides": {
     "socket.io-parser": "^4.2.7",
