@@ -39,13 +39,19 @@ import {
 interface LockdownStartupPermissionChecklistProps {
   onComplete?: () => void;
   targetUrl?: string;
+  verifiedWindowsChecklist?: StartupPermissionChecklistState;
 }
 
 export default function LockdownStartupPermissionChecklist({
   onComplete,
   targetUrl,
+  verifiedWindowsChecklist,
 }: LockdownStartupPermissionChecklistProps) {
-  const [checklist, setChecklist] = useState<StartupPermissionChecklistState>(() => getDefaultStartupPermissionChecklist());
+  const requireNative = Boolean(verifiedWindowsChecklist);
+  const [checklist, setChecklist] = useState<StartupPermissionChecklistState>(
+    () => verifiedWindowsChecklist ?? getDefaultStartupPermissionChecklist(),
+  );
+  const [checkError, setCheckError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [requestingId, setRequestingId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -61,23 +67,25 @@ export default function LockdownStartupPermissionChecklist({
       setLoading(true);
     }
     try {
-      const state = await getStartupPermissionChecklist();
+      const state = requireNative ? await getStartupPermissionChecklist(2500, true) : await getStartupPermissionChecklist();
       console.log("[Checklist] Received checklist state:", state);
       if (isMountedRef.current) {
         setChecklist(state);
+        setCheckError(null);
         setLastSyncedAt(new Date());
       }
     } catch (err) {
       console.warn("Failed to retrieve startup permission checklist:", err);
       if (isMountedRef.current) {
-        setChecklist((prev) => prev || getDefaultStartupPermissionChecklist());
+        if (requireNative) setCheckError("Could not read the Windows security checklist. Refresh the checks and try again.");
+        else setChecklist((prev) => prev || getDefaultStartupPermissionChecklist());
       }
     } finally {
       if (isMountedRef.current) {
         setLoading(false);
       }
     }
-  }, []);
+  }, [requireNative]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -140,7 +148,8 @@ export default function LockdownStartupPermissionChecklist({
   const handleSaveAndContinue = async () => {
     setSubmitting(true);
     try {
-      const res = await completePermissionOnboarding();
+      const res = requireNative ? await completePermissionOnboarding(true) : await completePermissionOnboarding();
+      if (requireNative && !res.success) throw new Error("The Windows security checklist could not be saved.");
       if (onComplete) {
         onComplete();
         return;
@@ -151,6 +160,7 @@ export default function LockdownStartupPermissionChecklist({
       }
     } catch (err) {
       console.error("Failed to complete permission onboarding:", err);
+      if (requireNative) setCheckError("The Windows security checklist could not be completed. Review the checks and try again.");
       setSubmitting(false);
     }
   };
@@ -224,7 +234,7 @@ export default function LockdownStartupPermissionChecklist({
   const fallbackChecklist = getDefaultStartupPermissionChecklist(currentOs);
   const effectiveChecklist = checklist || fallbackChecklist;
   const effectiveItems = effectiveChecklist.items;
-  const allGranted = effectiveChecklist.allRequiredGranted;
+  const allGranted = effectiveChecklist.allRequiredGranted && !checkError;
   const platformMeta = getPlatformBadge(effectiveChecklist.platform);
 
   return (
@@ -453,7 +463,9 @@ export default function LockdownStartupPermissionChecklist({
                 allGranted ? "bg-emerald-400 animate-pulse" : "bg-amber-400"
               }`}
             />
-            {allGranted ? (
+            {checkError ? (
+              <span role="alert">{checkError}</span>
+            ) : allGranted ? (
               <span className="text-emerald-400 font-medium">
                 All required permissions verified ✅
               </span>

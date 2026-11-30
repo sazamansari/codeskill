@@ -37,6 +37,7 @@ import SafeExamBrowser from "@/components/assessment/SafeExamBrowser";
 import LockdownLaunchGate from "@/components/assessment/LockdownLaunchGate";
 import LockdownUtilityDock from "@/components/assessment/LockdownUtilityDock";
 import LockdownRouteGuard from "@/components/assessment/LockdownRouteGuard";
+import LockdownStartupPermissionChecklist from "@/components/assessment/LockdownStartupPermissionChecklist";
 import LockdownMediaPermissionGate from "@/components/assessment/LockdownMediaPermissionGate";
 import LockdownAppBlockerGate from "@/components/assessment/LockdownAppBlockerGate";
 import LockdownSubmissionFeedback from "@/components/assessment/LockdownSubmissionFeedback";
@@ -47,6 +48,11 @@ import {
   isLockdownClient,
   initializeLockdownAttestation,
   consumeLockdownLaunchToken,
+  loadWindowsAssessmentOverview,
+  getStartupPermissionChecklist,
+  setClientAccommodations,
+  type StartupPermissionChecklistState,
+  isWindowsLockdownDevelopment,
   engageOsKiosk,
   releaseLockdownKiosk,
   listenToLockdownViolation,
@@ -253,6 +259,13 @@ export default function TakeAssessmentPage({
   const [enableScreenCaptureSnapshots, setEnableScreenCaptureSnapshots] = useState<boolean>(false);
   const [enableForensicWatermark, setEnableForensicWatermark] = useState<boolean>(false);
   const [attestedSessionId, setAttestedSessionId] = useState<string | undefined>(undefined);
+  const launchRequest = useRef<{ id: string; promise: ReturnType<typeof consumeLockdownLaunchToken> } | null>(null);
+  type AssessmentOverview = Awaited<ReturnType<typeof studentAssessmentsAPI.getOverview>>["data"];
+  const windowsOverviewRequest = useRef<{ id: string; promise: Promise<AssessmentOverview | null> } | null>(null);
+  const [windowsPolicyLoaded, setWindowsPolicyLoaded] = useState(false);
+  const [windowsChecklist, setWindowsChecklist] = useState<StartupPermissionChecklistState | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [settingsRetry, setSettingsRetry] = useState(0);
 
   const mediaRequirements = useMemo(
     () => resolveAssessmentMediaRequirements(null, proctoring, securityPolicy),
@@ -415,9 +428,33 @@ export default function TakeAssessmentPage({
     setIsLoadingSettings(true);
 
     const loadAssessment = async () => {
-      if (isLockdownClient()) {
+      const windowsDevelopment = isLockdownClient() && await isWindowsLockdownDevelopment();
+      if (cancelled) return;
+      if (windowsDevelopment) setIsAppsGatePassed(true);
+      let windowsOverview: AssessmentOverview | null = null;
+      if (!windowsDevelopment && isWindowsLockdownClient()) {
         try {
-          const launchRes = await consumeLockdownLaunchToken(api, id);
+          if (windowsOverviewRequest.current?.id !== id) {
+            windowsOverviewRequest.current = { id, promise: loadWindowsAssessmentOverview<AssessmentOverview>(id) };
+          }
+          windowsOverview = await windowsOverviewRequest.current.promise;
+          if (cancelled) return;
+          setWindowsPolicyLoaded(windowsOverview !== null);
+        } catch (error) {
+          if (!cancelled) {
+            setSettingsError(error instanceof Error ? error.message : "Could not load assessment settings.");
+            setIsLoadingSettings(false);
+          }
+          return;
+        }
+      }
+      if (isLockdownClient() && !windowsOverview) {
+        try {
+          if (launchRequest.current?.id !== id) {
+            launchRequest.current = { id, promise: consumeLockdownLaunchToken(api, id) };
+          }
+          const launchRes = await launchRequest.current.promise;
+          if (cancelled) return;
           if (launchRes.success) {
             setIsLockdownActive(true);
             if (launchRes.attestation?.sessionId) {
@@ -447,14 +484,18 @@ export default function TakeAssessmentPage({
       if (cancelled) return;
 
       try {
-        const res = await studentAssessmentsAPI.getOverview(id);
+        const res = windowsOverview ? { data: windowsOverview } : await studentAssessmentsAPI.getOverview(id);
         if (!cancelled) {
           const asmt = res.data?.assessment;
           if (typeof asmt?.questionCount === "number") {
             setTotalQuestionCount(asmt.questionCount);
           }
-          setProctoring(asmt?.proctoring || {});
-          setSecurityPolicy(asmt?.securityPolicy || {});
+          setProctoring(asmt?.proctoring ?? (windowsOverview ? null : {}));
+          setSecurityPolicy(asmt?.securityPolicy ?? (windowsOverview ? null : {}));
+          if (windowsOverview) {
+            // A recovered attempt must verify the devices required by the current policy.
+            setIsMediaGatePassed(!resolveAssessmentMediaRequirements(asmt).needsMediaGate);
+          }
           if (asmt?.requireLockdown !== undefined) {
             setRequireLockdown(Boolean(asmt.requireLockdown));
           }
@@ -528,6 +569,7 @@ export default function TakeAssessmentPage({
           }
 
           // Check authoritative server resume state
+          let verifiedAccommodations = null;
           if (typeof studentAssessmentsAPI.getResumeState === "function") {
             try {
               const resumeRes = await studentAssessmentsAPI.getResumeState(id);
@@ -586,6 +628,7 @@ export default function TakeAssessmentPage({
                 }
                 setTimeLeftSeconds(resumeData.remainingSeconds);
                 if (resumeData.accommodations) {
+                  verifiedAccommodations = resumeData.accommodations;
                   setAccommodations(resumeData.accommodations);
                 }
                 if (resumeData.responses && typeof resumeData.responses === "object") {
@@ -598,8 +641,19 @@ export default function TakeAssessmentPage({
             }
           }
 
+          if (windowsOverview && !cancelled) {
+            await setClientAccommodations(
+              Boolean(verifiedAccommodations?.allowSecondaryDisplay),
+              Boolean(verifiedAccommodations?.allowAccessibilitySpeech),
+            );
+            const checklist = await getStartupPermissionChecklist(2500, true);
+            if (!cancelled) {
+              setWindowsChecklist(!checklist.onboardingCompleted || !checklist.allRequiredGranted ? checklist : null);
+            }
+          }
+
           // In LockDown client with close-apps policy enabled, scan for running applications
-          if (isLockdownClient() && closeAppsRequired) {
+          if (isLockdownClient() && closeAppsRequired && !windowsDevelopment && !windowsOverview) {
             try {
               const apps = await listNonEssentialApps();
               if (apps.length > 0) {
@@ -613,7 +667,13 @@ export default function TakeAssessmentPage({
         }
       } catch (error) {
         console.error("Failed to load assessment proctoring settings:", error);
-        if (!cancelled) setProctoring({});
+        if (!cancelled) {
+          if (windowsOverview) {
+            setSettingsError(error instanceof Error ? error.message : "Could not verify the Windows security checklist.");
+          } else {
+            setProctoring({});
+          }
+        }
       } finally {
         if (!cancelled) setIsLoadingSettings(false);
       }
@@ -624,7 +684,7 @@ export default function TakeAssessmentPage({
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [id, settingsRetry]);
 
   // Stop any handed-off preflight stream when this route is really left. Defer
   // one event turn so React Strict Mode's development-only remount can cancel it.
@@ -784,6 +844,7 @@ export default function TakeAssessmentPage({
   // Start the attempt only after the candidate enters fullscreen from the secure gate.
   const startAttemptRequestedRef = useRef(false);
   const beginAssessmentAfterFullscreen = useCallback(async () => {
+    if (isLoadingSettings || settingsError || isExamSubmitted || windowsChecklist) return;
     if (isLockdownClient() && ((mediaRequirements.needsMediaGate && !isMediaGatePassed) || !isAppsGatePassed)) {
       console.info("[LockDown Start] Waiting on pre-exam gates:", {
         needsMediaGate: mediaRequirements.needsMediaGate,
@@ -822,7 +883,7 @@ export default function TakeAssessmentPage({
       if (isLockdownClient() && (!isLockdownActive || !attestedSessionId)) {
         console.info("[LockDown Start] Initializing native LockDown attestation for assessment:", id);
         try {
-          const attestRes = await initializeLockdownAttestation(api, id, true);
+          const attestRes = await initializeLockdownAttestation(api, id, !isWindowsLockdownClient());
           if (!attestRes.success) {
             console.error("[LockDown Start] Attestation failed:", attestRes.error);
             throw new Error(attestRes.error || "CodeSkill LockDown attestation verification failed.");
@@ -835,6 +896,15 @@ export default function TakeAssessmentPage({
         } catch (attestErr: any) {
           console.error("[LockDown Start] Attestation exception:", attestErr);
           throw new Error(attestErr?.message || "Failed to establish secure CodeSkill LockDown session.");
+        }
+      }
+
+      if (isWindowsLockdownClient()) {
+        try {
+          await engageOsKiosk();
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+          throw new Error(`CodeSkill LockDown could not enter fullscreen. ${detail || "Please try again."}`, { cause: error });
         }
       }
 
@@ -1048,7 +1118,7 @@ export default function TakeAssessmentPage({
       setResponses(initialResponses);
       setLoadedAssessmentId(id);
 
-      if (isLockdownClient()) {
+      if (isLockdownClient() && !isWindowsLockdownClient()) {
         try {
           await engageOsKiosk();
         } catch (kioskErr) {
@@ -1061,7 +1131,8 @@ export default function TakeAssessmentPage({
       const message = err?.response?.data?.message;
       const resolvedMessage = Array.isArray(message)
         ? message.join(" ")
-        : message || "We could not start this assessment. Please check your attempt eligibility and try again.";
+        : message || (isWindowsLockdownClient() ? err?.message : null)
+          || "We could not start this assessment. Please check your attempt eligibility and try again.";
       lockdownLogger.error("ASSESSMENT_START", "start_attempt_failed", {
         assessmentId: id,
         statusCode: err?.response?.status ?? null,
@@ -1077,7 +1148,8 @@ export default function TakeAssessmentPage({
     } finally {
       setIsLoading(false);
     }
-  }, [id, router, mediaRequirements.requireCamera, mediaRequirements.needsMediaGate, isMediaGatePassed, isAppsGatePassed]);
+  }, [id, isLoadingSettings, settingsError, isExamSubmitted, router, isLockdownActive, attestedSessionId,
+    mediaRequirements.requireCamera, mediaRequirements.needsMediaGate, isMediaGatePassed, isAppsGatePassed, windowsChecklist]);
 
   // Trigger attempt start once LockDown pre-exam gates pass
   useEffect(() => {
@@ -1086,12 +1158,13 @@ export default function TakeAssessmentPage({
       isMediaGatePassed &&
       isAppsGatePassed &&
       !startAttemptRequestedRef.current &&
+      !startError &&
       !isExamSubmitted &&
       !isLoadingSettings
     ) {
       void beginAssessmentAfterFullscreen();
     }
-  }, [isMediaGatePassed, isAppsGatePassed, isExamSubmitted, isLoadingSettings, beginAssessmentAfterFullscreen]);
+  }, [isMediaGatePassed, isAppsGatePassed, isExamSubmitted, isLoadingSettings, startError, beginAssessmentAfterFullscreen]);
 
   // Media starts only for a loaded, active session; stopping is permanent for this assessment.
   const {
@@ -2502,8 +2575,17 @@ export default function TakeAssessmentPage({
     return <LockdownLaunchGate examId={id} examTitle={assessmentTitle} />;
   }
 
+  if (!isLoadingSettings && !settingsError && windowsChecklist) {
+    return (
+      <LockdownStartupPermissionChecklist
+        verifiedWindowsChecklist={windowsChecklist}
+        onComplete={() => setWindowsChecklist(null)}
+      />
+    );
+  }
+
   // Pre-Exam Media & Hardware Permission Gate (only rendered if media is required by this assessment)
-  if (!isLoadingSettings && isLockdownClient() && mediaRequirements.needsMediaGate && !isMediaGatePassed) {
+  if (!isLoadingSettings && !settingsError && isLockdownClient() && mediaRequirements.needsMediaGate && !isMediaGatePassed) {
     return (
       <LockdownMediaPermissionGate
         assessmentId={id}
@@ -2519,7 +2601,7 @@ export default function TakeAssessmentPage({
   }
 
   // Pre-Exam Interactive Background Apps Blocker Gate (must pass before attempt starts)
-  if (isLockdownClient() && isMediaGatePassed && !isAppsGatePassed) {
+  if (!isLoadingSettings && !settingsError && isLockdownClient() && isMediaGatePassed && !isAppsGatePassed) {
     return (
       <LockdownAppBlockerGate
         assessmentId={id}
@@ -2529,18 +2611,27 @@ export default function TakeAssessmentPage({
     );
   }
 
-  if (startError) {
-    const isSelfieRequired = startError.toLowerCase().includes("selfie") || startError.toLowerCase().includes("identity");
+  const preparationError = settingsError || startError;
+  if (preparationError) {
+    const isSelfieRequired = preparationError.toLowerCase().includes("selfie") || preparationError.toLowerCase().includes("identity");
     return (
       <main className="flex min-h-screen items-center justify-center bg-background px-5 py-12">
         <section className="w-full max-w-xl rounded-2xl border border-border bg-card p-7 text-center shadow-sm">
           <ShieldAlert className="mx-auto mb-4 h-10 w-10 text-amber-500" />
           <h1 className="text-xl font-bold text-foreground">Assessment could not be started</h1>
-          <p role="alert" className="mt-3 text-sm text-muted-foreground">{startError}</p>
+          <p role="alert" className="mt-3 text-sm text-muted-foreground">{preparationError}</p>
           <div className="mt-6 flex flex-wrap justify-center gap-3">
             <button
               type="button"
               onClick={async () => {
+                if (settingsError) {
+                  launchRequest.current = null;
+                  windowsOverviewRequest.current = null;
+                  setIsLoadingSettings(true);
+                  setSettingsError(null);
+                  setSettingsRetry((retry) => retry + 1);
+                  return;
+                }
                 setStartError(null);
                 startAttemptRequestedRef.current = false;
                 await beginAssessmentAfterFullscreen();
@@ -2587,7 +2678,8 @@ export default function TakeAssessmentPage({
 
   if (isLoading || !currentQ) {
     return (
-      <LockdownRouteGuard assessmentId={id} allowedUrlPatterns={allowedUrlPatterns} allowFindOnPage={allowFindOnPage} accommodations={accommodations}>
+      <LockdownRouteGuard assessmentId={id} allowedUrlPatterns={allowedUrlPatterns} allowFindOnPage={allowFindOnPage} accommodations={accommodations}
+        skipStartupChecklist={(isLoadingSettings && isWindowsLockdownClient()) || windowsPolicyLoaded}>
         <SafeExamBrowser
           isEnabled={!isLoadingSettings && !isSubmitting}
           requireFullscreen={proctoring?.enforceFullscreen !== false && !isLockdownClient()}
@@ -2640,6 +2732,7 @@ export default function TakeAssessmentPage({
 
   return (
     <LockdownRouteGuard
+      skipStartupChecklist={windowsPolicyLoaded}
       assessmentId={id}
       allowedUrlPatterns={allowedUrlPatterns}
       allowFindOnPage={allowFindOnPage}

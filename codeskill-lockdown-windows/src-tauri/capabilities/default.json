@@ -22,6 +22,11 @@
     "deep-link:default",
     "core:event:default",
     "allow-get-frontend-origin",
+<<<<<<< Updated upstream
+=======
+    "allow-load-windows-assessment-overview",
+    "allow-is-windows-development-build",
+>>>>>>> Stashed changes
     "allow-get-attestation-public-key",
     "allow-get-attestation-info",
     "allow-set-attested-session-id",

@@ -174,6 +174,93 @@ export function isLockdownClient(): boolean {
   );
 }
 
+export function isWindowsLockdownClient(): boolean {
+  return (
+    isLockdownClient()
+    && typeof navigator !== 'undefined'
+    && /\bWindows NT\b/i.test(navigator.userAgent || '')
+  );
+}
+
+export function authorizeLocalClipboardCopy(): void {
+  if (!isWindowsLockdownClient()) return;
+  void tauriInvoke<void>('authorize_local_clipboard_copy').catch(() => {});
+}
+
+let windowsDevelopmentBuild: Promise<boolean> | undefined;
+
+export function isWindowsLockdownDevelopment(): Promise<boolean> {
+  if (!isWindowsLockdownClient() || !['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+    return Promise.resolve(false);
+  }
+  return windowsDevelopmentBuild ??= tauriInvokeWithTimeout<boolean>(
+    'is_windows_development_build',
+    {},
+    1500,
+  ).catch(() => false);
+}
+
+let desktopLaunchExchange: Promise<string> | undefined;
+
+export async function consumeDesktopLaunchAccessToken(): Promise<string | null> {
+  if (typeof window === 'undefined' || !isLockdownClient()) return null;
+
+  const url = new URL(window.location.href);
+  const assessmentId = /^\/assessments\/([\w-]+)\/take\/?$/.exec(url.pathname)?.[1];
+  if (!assessmentId) return null;
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  if (!url.searchParams.has('desktopLaunch')) return null;
+  const code = fragment.get('lockdownCode');
+  const cleanUrl = () => {
+    url.searchParams.delete('desktopLaunch');
+    fragment.delete('lockdownToken');
+    fragment.delete('lockdownCode');
+    url.hash = fragment.toString();
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  };
+
+  if (code) {
+    desktopLaunchExchange ??= (async () => {
+      if (!await isWindowsLockdownDevelopment()) throw new Error('Open this assessment in CodeSkill LockDown Development.');
+      const response = await fetch('/api/auth/lockdown-development/exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assessmentId, code }),
+        signal: AbortSignal.timeout(10000),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data?.token || !data?.refreshToken) {
+        throw new Error(data?.message || 'Could not establish the LockDown session. Launch again from the portal.');
+      }
+      authStorage.setTokens(data.token, data.refreshToken, false);
+      cleanUrl();
+      return data.token as string;
+    })().finally(() => { desktopLaunchExchange = undefined; });
+    return desktopLaunchExchange;
+  }
+
+  const token = fragment.get('lockdownToken');
+  if (!token) return null;
+  authStorage.setAccessToken(token);
+  cleanUrl();
+  return token;
+}
+
+export async function loadWindowsAssessmentOverview<T>(assessmentId: string): Promise<T | null> {
+  const accessToken = await consumeDesktopLaunchAccessToken() || authStorage.getAccessToken() || "";
+  try {
+    return await tauriInvoke<T>("load_windows_assessment_overview", { assessmentId, accessToken });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // Older installed Windows clients use the previous launch flow.
+    if (message === "Command not found" || message === "Command load_windows_assessment_overview not found"
+      || message === "load_windows_assessment_overview not allowed. Command not found") {
+      return null;
+    }
+    throw new Error(message);
+  }
+}
+
 /**
  * Helper to safely invoke Tauri commands from the webview runtime.
  */
@@ -183,7 +270,7 @@ export async function tauriInvoke<T>(cmd: string, args: Record<string, any> = {}
   }
 
   const win = window as any;
-  console.log('[LockDown Bridge] Invoking command:', cmd, args);
+  console.log('[LockDown Bridge] Invoking command:', cmd);
 
   // 1. Direct Tauri v2 internals
   if (win.__TAURI_INTERNALS__ && typeof win.__TAURI_INTERNALS__.invoke === 'function') {
@@ -979,7 +1066,7 @@ export async function initializeLockdownAttestation(
     await releaseLockdownKiosk();
     return {
       success: false,
-      error: err?.response?.data?.message || err?.message || 'Attestation failed',
+      error: err?.response?.data?.message || err?.message || (typeof err === 'string' ? err : 'Attestation failed'),
     };
   }
 }
@@ -1002,12 +1089,12 @@ export async function consumeLockdownLaunchToken(
     return { success: false };
   }
 
-  let token: string | null = null;
+  let token = await consumeDesktopLaunchAccessToken();
   try {
     const urlParams = new URLSearchParams(window.location.search);
-    token = urlParams.get('lockdownToken') || urlParams.get('token');
+    token ||= urlParams.get('lockdownToken') || urlParams.get('token');
 
-    if (token) {
+    if (token && (urlParams.has('lockdownToken') || urlParams.has('token'))) {
       authStorage.setAccessToken(token);
       try {
         window.sessionStorage?.setItem('codeskill_token', token);
@@ -1389,6 +1476,7 @@ export async function runFullSystemDiagnostic(): Promise<SystemDiagnosticResult>
  */
 export async function getStartupPermissionChecklist(
   timeoutMs = 2500,
+  requireNative = false,
 ): Promise<StartupPermissionChecklistState> {
   const platform = detectClientPlatform();
   if (!isLockdownClient()) {
@@ -1429,9 +1517,11 @@ export async function getStartupPermissionChecklist(
       return res;
     }
   } catch (err) {
+    if (requireNative) throw new Error(String(err));
     console.warn('Failed to get startup permission checklist from native IPC, using resilient platform fallback:', err);
   }
 
+  if (requireNative) throw new Error("Could not read the Windows security checklist. Try again.");
   return getDefaultStartupPermissionChecklist(platform);
 }
 
@@ -1478,7 +1568,7 @@ export async function requestOsPermission(permissionId: string): Promise<Permiss
 /**
  * Completes the one-time OS permission onboarding flow and writes the state to persistent cache.
  */
-export async function completePermissionOnboarding(): Promise<CompleteOnboardingResult> {
+export async function completePermissionOnboarding(requireNative = false): Promise<CompleteOnboardingResult> {
   if (!isLockdownClient()) {
     return { success: true, targetUrl: null };
   }
@@ -1489,6 +1579,7 @@ export async function completePermissionOnboarding(): Promise<CompleteOnboarding
       3000,
     );
   } catch (err) {
+    if (requireNative) throw new Error(String(err));
     console.warn('Failed to complete permission onboarding via IPC:', err);
     if (typeof window !== 'undefined') {
       try {

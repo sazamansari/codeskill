@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-load-windows-assessment-overview"
+description = "Enables the load_windows_assessment_overview command without any pre-configured scope."
+commands.allow = ["load_windows_assessment_overview"]
+
+[[permission]]
+identifier = "deny-load-windows-assessment-overview"
+description = "Denies the load_windows_assessment_overview command without any pre-configured scope."
+commands.deny = ["load_windows_assessment_overview"]

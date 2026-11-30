@@ -222,6 +222,20 @@ pub fn enable_kiosk_mode(
     clear_os_clipboard();
 
     let app = window.app_handle().clone();
+<<<<<<< Updated upstream
+=======
+    #[cfg(target_os = "windows")]
+    if !crate::WINDOWS_DEVELOPMENT {
+        crate::assessment_policy::current_policy(&window)
+            .ok_or("Load verified CodeSkill assessment settings before entering kiosk mode.")?;
+        if crate::permissions_onboarding::is_onboarding_needed(&app) {
+            return Err("Complete the Windows security checklist before entering kiosk mode.".to_string());
+        }
+    }
+    let att_state = app.state::<AttestationState>();
+
+    clear_os_clipboard();
+>>>>>>> Stashed changes
     mark_kiosk_dirty(&app);
     let att_state = app.state::<AttestationState>();
 

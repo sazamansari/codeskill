@@ -1,3 +1,4 @@
+mod assessment_policy;
 pub mod attestation;
 pub mod flight_recorder;
 pub mod kiosk_os;
@@ -57,7 +58,11 @@ fn consume_pending_launch_url(app: AppHandle) -> Option<String> {
     } else {
         None
     };
+<<<<<<< Updated upstream
     if url.is_some() && permissions_onboarding::is_onboarding_needed(&app) {
+=======
+    if !cfg!(target_os = "windows") && url.is_some() && permissions_onboarding::is_onboarding_needed(&app) {
+>>>>>>> Stashed changes
         security::log_diagnostic_entry(
             "INFO",
             "DEEP_LINK",
@@ -171,7 +176,7 @@ fn handle_deep_link_url(app: &AppHandle, url_str: &str) {
 
                 // Store camera/mic requirements in shared state so the permissions
                 // checklist only asks for what this assessment actually needs.
-                {
+                if !cfg!(target_os = "windows") {
                     let startup_state = app.state::<StartupPermissionsState>();
                     startup_state.set_media_requirements(use_camera, use_mic);
                     security::log_diagnostic_entry(
@@ -201,7 +206,11 @@ fn handle_deep_link_url(app: &AppHandle, url_str: &str) {
                 );
 
                 // Check if one-time permissions onboarding is needed
+<<<<<<< Updated upstream
                 if permissions_onboarding::is_onboarding_needed(app) {
+=======
+                if !cfg!(target_os = "windows") && permissions_onboarding::is_onboarding_needed(app) {
+>>>>>>> Stashed changes
                     let startup_state = app.state::<StartupPermissionsState>();
                     if let Ok(mut pending) = startup_state.pending_launch_url.lock() {
                         *pending = Some(target_url);
@@ -224,6 +233,15 @@ fn handle_deep_link_url(app: &AppHandle, url_str: &str) {
                     return;
                 }
 
+<<<<<<< Updated upstream
+=======
+                app.state::<assessment_policy::AssessmentPolicyState>().clear();
+                let startup_state = app.state::<StartupPermissionsState>();
+                if let Ok(mut pending) = startup_state.pending_launch_url.lock() {
+                    *pending = Some(target_url.clone());
+                }
+
+>>>>>>> Stashed changes
                 // If onboarding already complete, lock assessment and proceed immediately
                 let att_state = app.state::<AttestationState>();
                 if let Ok(mut locked) = att_state.locked_assessment_id.lock() {
@@ -839,6 +857,95 @@ pub fn lockdown_hardening_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .build()
 }
 
+<<<<<<< Updated upstream
+=======
+#[cfg(target_os = "windows")]
+fn configure_windows_webview2(window: &tauri::WebviewWindow) {
+    let exam_window = window.clone();
+    let _ = window.with_webview(move |webview| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2PermissionRequestedEventArgs2, ICoreWebView2PermissionRequestedEventArgs3,
+            ICoreWebView2Settings3,
+            COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+            COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+            COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+            COREWEBVIEW2_PERMISSION_STATE_DENY,
+        };
+        use webview2_com::{take_pwstr, PermissionRequestedEventHandler};
+        use windows_core::{Interface, PWSTR};
+
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return;
+            };
+
+            if let Ok(settings) = core.Settings() {
+                let _ = settings.SetAreDefaultContextMenusEnabled(false);
+                let _ = settings.SetAreDevToolsEnabled(cfg!(debug_assertions));
+                let _ = settings.SetIsStatusBarEnabled(false);
+                let _ = settings.SetIsBuiltInErrorPageEnabled(false);
+                if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
+                    let _ = settings3.SetAreBrowserAcceleratorKeysEnabled(false);
+                }
+            }
+
+            let handler = PermissionRequestedEventHandler::create(Box::new(move |sender, args| {
+                if let Some(args) = args {
+                    let mut kind: COREWEBVIEW2_PERMISSION_KIND =
+                        COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+                    if args.PermissionKind(&mut kind).is_ok() {
+                        let page = sender.and_then(|sender| {
+                            let mut source = PWSTR::null();
+                            sender.Source(&mut source).ok()?;
+                            url::Url::parse(&take_pwstr(source)).ok()
+                        });
+                        let assessment_page = !WINDOWS_DEVELOPMENT && page.as_ref().is_some_and(|url| {
+                            url.path().starts_with("/assessments/") && url.path().trim_end_matches('/').ends_with("/take")
+                        });
+                        let media_on_page = || {
+                            let page = page.as_ref()?;
+                            let mut uri = PWSTR::null();
+                            args.Uri(&mut uri).ok()?;
+                            let request = url::Url::parse(&take_pwstr(uri)).ok()?;
+                            (request.origin() == page.origin()).then_some(page)
+                        };
+                        let assessment_policy = || assessment_policy::policy_for_url(&exam_window, media_on_page()?);
+                        let allowed = match kind {
+                            COREWEBVIEW2_PERMISSION_KIND_CAMERA if assessment_page =>
+                                assessment_policy().is_some_and(|policy| policy.require_camera),
+                            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE if assessment_page =>
+                                assessment_policy().is_some_and(|policy| policy.require_microphone),
+                            COREWEBVIEW2_PERMISSION_KIND_CAMERA | COREWEBVIEW2_PERMISSION_KIND_MICROPHONE =>
+                                WINDOWS_DEVELOPMENT || page.is_some(),
+                            COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => true,
+                            _ => false,
+                        };
+                        let state = if allowed {
+                            COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                        } else {
+                            COREWEBVIEW2_PERMISSION_STATE_DENY
+                        };
+                        if matches!(kind, COREWEBVIEW2_PERMISSION_KIND_CAMERA | COREWEBVIEW2_PERMISSION_KIND_MICROPHONE) {
+                            if let Ok(args3) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                                let _ = args3.SetSavesInProfile(false);
+                            }
+                        }
+                        let _ = args.SetState(state);
+                        if let Ok(args2) = args.cast::<ICoreWebView2PermissionRequestedEventArgs2>() {
+                            let _ = args2.SetHandled(true);
+                        }
+                    }
+                }
+                Ok(())
+            }));
+
+            let mut token = 0i64;
+            let _ = core.add_PermissionRequested(&handler, &mut token);
+        }
+    });
+}
+
+>>>>>>> Stashed changes
 pub fn run() {
     flight_recorder::init_flight_recorder();
 
@@ -865,6 +972,7 @@ pub fn run() {
         .manage(AttestationState::new())
         .manage(OfflineVaultState::new())
         .manage(StartupPermissionsState::new())
+        .manage(assessment_policy::AssessmentPolicyState::default())
         .setup(|app| {
             // Panic safety hook: ensure OS kiosk mode & presentation options are completely released on panic
             let orig_hook = std::panic::take_hook();
@@ -924,6 +1032,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             config::get_frontend_origin,
+<<<<<<< Updated upstream
+=======
+            assessment_policy::load_windows_assessment_overview,
+            config::is_windows_development_build,
+>>>>>>> Stashed changes
             attestation::get_attestation_public_key,
             attestation::get_attestation_info,
             attestation::set_attested_session_id,

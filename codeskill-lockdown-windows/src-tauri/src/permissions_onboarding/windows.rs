@@ -1,9 +1,6 @@
 use super::PermissionChecklistItem;
 use tauri::{AppHandle, Manager};
-use windows::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    KEY_READ,
-};
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CMONITORS, SM_REMOTESESSION,
 };
@@ -13,48 +10,31 @@ use windows::Win32::System::StationsAndDesktops::{
 };
 
 fn query_consent_store(device: &str) -> String {
-    unsafe {
-        for root_key in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-            let subkey = format!(
-                "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{}",
-                device
-            );
-            let wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
-            let mut key = HKEY::default();
-            if RegOpenKeyExW(
-                root_key,
-                windows::core::PCWSTR(wide.as_ptr()),
-                0,
-                KEY_READ,
-                &mut key,
-            )
-            .is_ok()
-            {
-                let val_name = windows::core::w!("Value");
-                let mut buf = [0u16; 64];
-                let mut size = (buf.len() * 2) as u32;
-                if RegQueryValueExW(
-                    key,
-                    val_name,
+    let capability = format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{device}"
+    );
+    for subkey in [&capability, &format!("{capability}\\NonPackaged")] {
+        let key: Vec<u16> = subkey.encode_utf16().chain([0]).collect();
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            let mut value = [0u16; 64];
+            let mut size = std::mem::size_of_val(&value) as u32;
+            let read = unsafe {
+                RegGetValueW(
+                    root,
+                    windows::core::PCWSTR(key.as_ptr()),
+                    windows::core::w!("Value"),
+                    RRF_RT_REG_SZ,
                     None,
-                    None,
-                    Some(buf.as_mut_ptr() as *mut u8),
+                    Some(value.as_mut_ptr().cast()),
                     Some(&mut size),
                 )
-                .is_ok()
-                {
-                    let s = String::from_utf16_lossy(&buf);
-                    let _ = RegCloseKey(key);
-                    if s.to_lowercase().starts_with("allow") {
-                        return "granted".to_string();
-                    } else if s.to_lowercase().starts_with("deny") {
-                        return "denied".to_string();
-                    }
-                }
-                let _ = RegCloseKey(key);
+            };
+            if read.is_ok() && String::from_utf16_lossy(&value).trim_end_matches('\0').eq_ignore_ascii_case("deny") {
+                return "denied".to_string();
             }
         }
     }
+    // The media gate still verifies that required devices produce live tracks.
     "granted".to_string()
 }
 
@@ -80,53 +60,10 @@ pub fn request_microphone_access() -> String {
     check_microphone_status()
 }
 
-fn check_webview2_installed() -> bool {
-    unsafe {
-        let subkeys = [
-            "Software\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-9E4A-44AA-8236-BD1A8F34E137}",
-            "Software\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-9E4A-44AA-8236-BD1A8F34E137}",
-        ];
-        for root_key in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
-            for subkey in subkeys {
-                let wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
-                let mut key = HKEY::default();
-                if RegOpenKeyExW(
-                    root_key,
-                    windows::core::PCWSTR(wide.as_ptr()),
-                    0,
-                    KEY_READ,
-                    &mut key,
-                )
-                .is_ok()
-                {
-                    let val_name = windows::core::w!("pv");
-                    let mut buf = [0u16; 64];
-                    let mut size = (buf.len() * 2) as u32;
-                    let res = RegQueryValueExW(
-                        key,
-                        val_name,
-                        None,
-                        None,
-                        Some(buf.as_mut_ptr() as *mut u8),
-                        Some(&mut size),
-                    );
-                    let _ = RegCloseKey(key);
-                    if res.is_ok() && size > 0 {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    true
-}
-
 pub fn check_kiosk_desktop_status() -> String {
+    // A running checklist already proves that the WebView2 runtime initialized.
     unsafe {
         if GetSystemMetrics(SM_REMOTESESSION) != 0 {
-            return "needs_action".to_string();
-        }
-        if !check_webview2_installed() {
             return "needs_action".to_string();
         }
         if let Ok(hdesk) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(DESKTOP_CREATEWINDOW.0 | DESKTOP_SWITCHDESKTOP.0)) {
@@ -208,7 +145,7 @@ pub fn inspect_live_permissions(
     items.push(PermissionChecklistItem {
         id: "kiosk_desktop".to_string(),
         name: "WebView2 Runtime & Kiosk Desktop".to_string(),
-        description: "Verifies Microsoft Edge WebView2 and secure desktop switching readiness without remote session conflicts.".to_string(),
+        description: "Requires a local Windows session with access to the desktop. Disconnect Remote Desktop and open CodeSkill on the device itself.".to_string(),
         status: check_kiosk_desktop_status(),
         required: true,
         action_type: "open_settings".to_string(),
@@ -267,7 +204,7 @@ pub fn request_permission_by_id(
             PermissionChecklistItem {
                 id: "kiosk_desktop".to_string(),
                 name: "WebView2 Runtime & Kiosk Desktop".to_string(),
-                description: "Verifies Microsoft Edge WebView2 and secure desktop switching readiness without remote session conflicts.".to_string(),
+                description: "Requires a local Windows session with access to the desktop. Disconnect Remote Desktop and open CodeSkill on the device itself.".to_string(),
                 status,
                 required: true,
                 action_type: "open_settings".to_string(),

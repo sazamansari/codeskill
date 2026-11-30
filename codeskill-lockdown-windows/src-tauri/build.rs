@@ -10,6 +10,11 @@ fn main() {
     let attributes = tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "get_frontend_origin",
+<<<<<<< Updated upstream
+=======
+            "load_windows_assessment_overview",
+            "is_windows_development_build",
+>>>>>>> Stashed changes
             "get_attestation_public_key",
             "get_attestation_info",
             "set_attested_session_id",

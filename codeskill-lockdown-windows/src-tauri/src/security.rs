@@ -410,7 +410,7 @@ pub fn check_virtual_machine_detailed() -> (bool, Vec<String>) {
         }
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(not(target_os = "windows"), any(target_arch = "x86", target_arch = "x86_64")))]
     {
         #[cfg(target_arch = "x86")]
         use core::arch::x86::__cpuid;
@@ -429,6 +429,38 @@ pub fn check_virtual_machine_detailed() -> (bool, Vec<String>) {
                 sig_bytes.extend_from_slice(&hv_sig.edx.to_le_bytes());
                 let vendor = String::from_utf8_lossy(&sig_bytes).trim().to_string();
                 indicators.push(format!("CPUID hypervisor bit set (vendor='{}')", vendor));
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "windows", any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        #[cfg(target_arch = "x86")]
+        use core::arch::x86::__cpuid;
+        #[cfg(target_arch = "x86_64")]
+        use core::arch::x86_64::__cpuid;
+
+        #[allow(unused_unsafe)]
+        unsafe {
+            if __cpuid(1).ecx & (1 << 31) != 0 {
+                let leaf = __cpuid(0x4000_0000);
+                let vendor = [leaf.ebx.to_le_bytes(), leaf.ecx.to_le_bytes(), leaf.edx.to_le_bytes()].concat();
+                if vendor == b"Microsoft Hv"
+                    && leaf.eax >= 0x4000_0005
+                    && __cpuid(0x4000_0001).eax == u32::from_le_bytes(*b"Hv#1")
+                {
+                    let can_create_partitions = __cpuid(0x4000_0003).ebx & 1 != 0;
+                    let nested = __cpuid(0x4000_0004).eax & (1 << 12) != 0;
+                    if hyper_v_guest(can_create_partitions, nested) {
+                        indicators.push("Hyper-V guest partition detected".to_string());
+                    }
+                } else if vendor != b"Microsoft Hv"
+                    && (0x4000_0000..=0x4000_00ff).contains(&leaf.eax)
+                    && vendor.iter().any(u8::is_ascii_alphanumeric)
+                    && vendor.iter().all(|byte| *byte == 0 || byte.is_ascii_graphic() || *byte == b' ')
+                {
+                    indicators.push(format!("{} virtual CPU detected", String::from_utf8_lossy(&vendor).trim_end_matches('\0').trim()));
+                }
             }
         }
     }
@@ -458,16 +490,24 @@ pub fn check_virtual_machine_detailed() -> (bool, Vec<String>) {
 
     #[cfg(target_os = "windows")]
     {
-        let bios_vals = ["SystemManufacturer", "SystemProductName", "BIOSVendor"];
-        for val_name in bios_vals {
-            if let Ok(output) = std::process::Command::new("reg")
-                .args(["query", "HKLM\\HARDWARE\\Description\\System\\BIOS", "/v", val_name])
-                .output()
-            {
-                let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
-                for kw in &["virtualbox", "vmware", "qemu", "kvm", "virtual machine", "hyper-v", "parallels"] {
-                    if text.contains(kw) {
-                        indicators.push(format!("Windows registry {} matched '{}'", val_name, kw));
+        use windows::core::w;
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+
+        let bios = w!("HARDWARE\\Description\\System\\BIOS");
+        for name in [w!("SystemManufacturer"), w!("SystemProductName"), w!("BIOSVendor")] {
+            let mut text = [0u16; 256];
+            let mut bytes = std::mem::size_of_val(&text) as u32;
+            let result = unsafe {
+                RegGetValueW(HKEY_LOCAL_MACHINE, bios, name, RRF_RT_REG_SZ, None,
+                    Some(text.as_mut_ptr().cast()), Some(&mut bytes))
+            };
+            if result.is_ok() {
+                let value = String::from_utf16_lossy(&text).to_lowercase();
+                if let Some(signature) = ["virtualbox", "vmware", "qemu", "kvm", "virtual machine",
+                    "hyper-v", "parallels", "xen", "bhyve"].into_iter().find(|signature| value.contains(signature)) {
+                    let indicator = format!("Firmware reports {signature} virtual hardware");
+                    if !indicators.contains(&indicator) {
+                        indicators.push(indicator);
                     }
                 }
             }
@@ -492,12 +532,18 @@ pub fn check_virtual_machine_detailed() -> (bool, Vec<String>) {
     // -------------------------------------------------------------
     // Layer 3: Instruction Timing Skew
     // -------------------------------------------------------------
+    #[cfg(not(target_os = "windows"))]
     if check_instruction_timing_anomaly() {
         indicators.push("VM_TIMING_ANOMALY: High instruction latency jitter detected".to_string());
     }
 
     let is_vm = !indicators.is_empty();
     (is_vm, indicators)
+}
+
+#[cfg(all(target_os = "windows", any(target_arch = "x86", target_arch = "x86_64")))]
+fn hyper_v_guest(can_create_partitions: bool, nested: bool) -> bool {
+    !can_create_partitions || nested
 }
 
 pub fn check_virtual_machine() -> bool {
@@ -652,17 +698,23 @@ pub fn check_forbidden_processes() -> Vec<String> {
 
 #[cfg(target_os = "windows")]
 pub fn check_stealth_overlay_windows() -> Vec<String> {
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible,
-        GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TOPMOST,
+        EnumWindows, GetClassNameW, GetShellWindow, GetWindowLongW, GetWindowRect,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TOPMOST,
     };
 
-    let mut detected = Vec::new();
+    let mut detected = std::collections::BTreeMap::<u32, String>::new();
 
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let detected_ptr = lparam.0 as *mut Vec<String>;
-        if !IsWindowVisible(hwnd).as_bool() {
+        let detected = &mut *(lparam.0 as *mut std::collections::BTreeMap<u32, String>);
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return BOOL(1);
         }
 
@@ -670,13 +722,47 @@ pub fn check_stealth_overlay_windows() -> Vec<String> {
         let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let current_pid = std::process::id();
 
-        if pid != current_pid && pid != 0 {
+        if pid != current_pid && pid != 0 && !detected.contains_key(&pid) {
             let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             let is_topmost = (ex_style & WS_EX_TOPMOST.0) != 0;
             let is_layered = (ex_style & WS_EX_LAYERED.0) != 0;
 
             if is_topmost && is_layered {
-                (*detected_ptr).push(format!("Stealth overlay window detected (PID: {})", pid));
+                let mut cloaked = 0u32;
+                if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(),
+                    std::mem::size_of_val(&cloaked) as u32)
+                    .is_ok() && cloaked != 0
+                {
+                    return BOOL(1);
+                }
+                let mut bounds = RECT::default();
+                if GetWindowRect(hwnd, &mut bounds).is_ok()
+                    && (bounds.left >= bounds.right || bounds.top >= bounds.bottom
+                        || MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL).is_invalid())
+                {
+                    return BOOL(1);
+                }
+                let mut shell_pid = 0;
+                let _ = GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell_pid));
+                if pid == shell_pid {
+                    let mut class = [0u16; 64];
+                    let len = GetClassNameW(hwnd, &mut class) as usize;
+                    if matches!(String::from_utf16_lossy(&class[..len]).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+                        return BOOL(1);
+                    }
+                }
+                let name = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()
+                    .and_then(|process| {
+                        let mut path = [0u16; 1024];
+                        let mut len = path.len() as u32;
+                        let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len);
+                        let _ = CloseHandle(process);
+                        result.ok()?;
+                        std::path::Path::new(&String::from_utf16_lossy(&path[..len as usize]))
+                            .file_name().map(|name| name.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_else(|| "Unknown application".to_string());
+                detected.insert(pid, format!("{name} (PID {pid})"));
             }
         }
 
@@ -684,11 +770,11 @@ pub fn check_stealth_overlay_windows() -> Vec<String> {
     }
 
     unsafe {
-        let lparam = LPARAM(&mut detected as *mut Vec<String> as isize);
+        let lparam = LPARAM(std::ptr::from_mut(&mut detected) as isize);
         let _ = EnumWindows(Some(enum_proc), lparam);
     }
 
-    detected
+    detected.into_values().collect()
 }
 
 #[cfg(target_os = "macos")]
@@ -931,7 +1017,13 @@ pub fn check_macos_accessibility_permission(prompt_if_missing: bool) -> bool {
 }
 
 #[tauri::command]
-pub fn run_preflight_checks(window: tauri::Window) -> PreflightResult {
+pub async fn run_preflight_checks(window: tauri::WebviewWindow) -> Result<PreflightResult, String> {
+    tauri::async_runtime::spawn_blocking(move || collect_preflight(&window))
+        .await
+        .map_err(|_| "Windows preflight could not finish. Try again.".to_string())?
+}
+
+fn collect_preflight(window: &tauri::WebviewWindow) -> Result<PreflightResult, String> {
     let mut violations = Vec::new();
 
     // 1. Monitor count
@@ -939,6 +1031,34 @@ pub fn run_preflight_checks(window: tauri::Window) -> PreflightResult {
         Ok(monitors) => monitors.len(),
         Err(_) => 1,
     };
+<<<<<<< Updated upstream
+=======
+    if crate::WINDOWS_DEVELOPMENT {
+        // WebView2 must be running to invoke this command. Development attestation
+        // checks the active loopback portal and skips host containment diagnostics.
+        let passed = window.get_webview_window("exam-kiosk")
+            .and_then(|webview| webview.url().ok())
+            .is_some_and(|url| crate::is_loopback_portal(&url));
+        if !passed {
+            violations.push("The Windows development build requires a loopback portal.".to_string());
+        }
+        return Ok(PreflightResult {
+            passed,
+            violations,
+            monitor_count,
+            is_vm: false,
+            forbidden_processes: Vec::new(),
+            vm_indicators: Vec::new(),
+        });
+    }
+    let (check_apps, check_overlays) = if cfg!(target_os = "windows") {
+        let policy = crate::assessment_policy::current_policy(window)
+            .ok_or("Load verified CodeSkill assessment settings before running preflight.")?;
+        (policy.require_close_apps, policy.check_overlays)
+    } else {
+        (true, true)
+    };
+>>>>>>> Stashed changes
     if monitor_count > 1 {
         let state = window.state::<crate::attestation::AttestationState>();
         if state.allow_secondary_display.load(std::sync::atomic::Ordering::Relaxed) {
@@ -975,7 +1095,7 @@ pub fn run_preflight_checks(window: tauri::Window) -> PreflightResult {
     }
 
     // 3. Forbidden background processes
-    let forbidden_processes = check_forbidden_processes();
+    let forbidden_processes = if check_apps { check_forbidden_processes() } else { Vec::new() };
     if !forbidden_processes.is_empty() {
         violations.push(format!(
             "Unauthorized background applications running: {}. Please terminate them before launching the exam.",
@@ -984,7 +1104,7 @@ pub fn run_preflight_checks(window: tauri::Window) -> PreflightResult {
     }
 
     // 4. Stealth overlay windows
-    let overlay_windows = check_stealth_overlay_windows();
+    let overlay_windows = if check_overlays { check_stealth_overlay_windows() } else { Vec::new() };
     if !overlay_windows.is_empty() {
         violations.push(format!(
             "Stealth overlay windows detected: {}. Please close all screen recording, sharing, or floating assistant tools.",
@@ -1035,14 +1155,14 @@ pub fn run_preflight_checks(window: tauri::Window) -> PreflightResult {
 
     let passed = violations.is_empty();
 
-    PreflightResult {
+    Ok(PreflightResult {
         passed,
         violations,
         monitor_count,
         is_vm,
         forbidden_processes,
         vm_indicators,
-    }
+    })
 }
 
 pub fn start_security_watchdog(app_handle: tauri::AppHandle) {
@@ -1064,6 +1184,16 @@ pub fn start_security_watchdog(app_handle: tauri::AppHandle) {
 
         loop {
             std::thread::sleep(std::time::Duration::from_secs(2));
+            if cfg!(target_os = "windows") && !crate::kiosk_os::is_kiosk_active() {
+                last_emitted.clear();
+                continue;
+            }
+            let policy = if cfg!(target_os = "windows") {
+                app_handle.get_webview_window("exam-kiosk").as_ref()
+                    .and_then(crate::assessment_policy::current_policy)
+            } else {
+                None
+            };
 
             // Check monitors on main window
             if let Some(window) = app_handle.get_webview_window("exam-kiosk") {
@@ -1112,7 +1242,11 @@ pub fn start_security_watchdog(app_handle: tauri::AppHandle) {
             }
 
             // Check stealth overlay windows
-            let overlays = check_stealth_overlay_windows();
+            let overlays = if policy.is_none_or(|policy| policy.check_overlays) {
+                check_stealth_overlay_windows()
+            } else {
+                Vec::new()
+            };
             if !overlays.is_empty() && should_emit(&mut last_emitted, "OVERLAY_WINDOW_DETECTED") {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1139,7 +1273,11 @@ pub fn start_security_watchdog(app_handle: tauri::AppHandle) {
             }
 
             // Check processes via zero-allocation persistent system
-            let forbidden_list = check_forbidden_processes();
+            let forbidden_list = if policy.is_none_or(|policy| policy.require_close_apps) {
+                check_forbidden_processes()
+            } else {
+                Vec::new()
+            };
             if let Some(forbidden) = forbidden_list.first() {
                 if should_emit(&mut last_emitted, "FORBIDDEN_PROCESS_SPAWNED") {
                     let now = std::time::SystemTime::now()
@@ -1268,38 +1406,37 @@ pub fn list_non_essential_apps() -> Result<Vec<RunningUserApp>, String> {
         };
         use sysinfo::System;
 
-        let mut sys = System::new();
-        sys.refresh_processes(sysinfo::ProcessesToUpdate::All);
         let current_pid = std::process::id();
 
-        static mut VISIBLE_PIDS: Vec<u32> = Vec::new();
+        let mut visible_pids = Vec::new();
         unsafe {
-            VISIBLE_PIDS.clear();
-            unsafe extern "system" fn enum_proc(hwnd: HWND, _: LPARAM) -> BOOL {
+            unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+                let visible_pids = &mut *(lparam.0 as *mut Vec<sysinfo::Pid>);
                 if IsWindowVisible(hwnd).as_bool() {
                     let mut title = [0u16; 512];
                     let len = GetWindowTextW(hwnd, &mut title);
                     if len > 0 {
                         let mut pid = 0u32;
                         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                        if pid > 0 && !VISIBLE_PIDS.contains(&pid) {
-                            VISIBLE_PIDS.push(pid);
+                        let pid = sysinfo::Pid::from_u32(pid);
+                        if pid.as_u32() != 0 && !visible_pids.contains(&pid) {
+                            visible_pids.push(pid);
                         }
                     }
                 }
                 BOOL(1)
             }
-            let _ = EnumWindows(Some(enum_proc), LPARAM(0));
+            let _ = EnumWindows(Some(enum_proc), LPARAM(std::ptr::from_mut(&mut visible_pids) as isize));
         }
 
         let mut apps = Vec::new();
-        let visible_pids = unsafe { VISIBLE_PIDS.clone() };
-
+        let mut sys = System::new();
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&visible_pids));
         for pid in visible_pids {
-            if pid == current_pid {
+            if pid.as_u32() == current_pid {
                 continue;
             }
-            if let Some(proc) = sys.process(sysinfo::Pid::from_u32(pid)) {
+            if let Some(proc) = sys.process(pid) {
                 let name = proc.name().to_string_lossy().to_string();
                 let lower = name.to_lowercase();
                 if lower == "explorer.exe"
@@ -1313,7 +1450,7 @@ pub fn list_non_essential_apps() -> Result<Vec<RunningUserApp>, String> {
                 }
                 let exe = proc.exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
                 apps.push(RunningUserApp {
-                    pid,
+                    pid: pid.as_u32(),
                     name,
                     bundle_or_exe: exe,
                 });

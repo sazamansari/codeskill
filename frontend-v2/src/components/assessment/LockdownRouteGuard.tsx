@@ -13,6 +13,7 @@ interface LockdownRouteGuardProps {
   assessmentId: string;
   allowedUrlPatterns?: string[];
   allowFindOnPage?: boolean;
+  skipStartupChecklist?: boolean;
   accommodations?: {
     allowSecondaryDisplay?: boolean;
     allowAccessibilitySpeech?: boolean;
@@ -25,6 +26,7 @@ export default function LockdownRouteGuard({
   assessmentId,
   allowedUrlPatterns = [],
   allowFindOnPage = true,
+  skipStartupChecklist = false,
   accommodations,
   children,
 }: LockdownRouteGuardProps) {
@@ -33,13 +35,16 @@ export default function LockdownRouteGuard({
 
   // 0. Verify one-time startup permissions checklist in LockDown client
   useEffect(() => {
-    if (!isLockdownClient()) {
+    if (!isLockdownClient() || skipStartupChecklist) {
+      setShouldShowChecklist(false);
       setChecklistVerified(true);
       return;
     }
 
+    let active = true;
     getStartupPermissionChecklist()
       .then((state) => {
+        if (!active) return;
         if (!state.onboardingCompleted || !state.allRequiredGranted) {
           setShouldShowChecklist(true);
         }
@@ -47,9 +52,10 @@ export default function LockdownRouteGuard({
       })
       .catch((err) => {
         console.warn("Failed to check startup permissions in RouteGuard:", err);
-        setChecklistVerified(true);
+        if (active) setChecklistVerified(true);
       });
-  }, []);
+    return () => { active = false; };
+  }, [skipStartupChecklist]);
 
   // 1. Enforce single-assessment isolation in the native Rust client (only once checklist passed)
   useEffect(() => {

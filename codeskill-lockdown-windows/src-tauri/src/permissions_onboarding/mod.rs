@@ -268,11 +268,20 @@ use linux as os_impl;
 /// permissions (Accessibility, Screen Recording, Isolated Desktop, etc.) are
 /// always checked independently of whether a camera or microphone is present.
 pub fn inspect_live_permissions(app: &AppHandle) -> Vec<PermissionChecklistItem> {
+    #[cfg(target_os = "windows")]
+    let (require_camera, require_microphone) = app.get_webview_window("exam-kiosk")
+        .as_ref()
+        .and_then(crate::assessment_policy::current_policy)
+        .map(|policy| (policy.require_camera, policy.require_microphone))
+        .unwrap_or_default();
+    #[cfg(not(target_os = "windows"))]
     let startup_state = app.try_state::<StartupPermissionsState>();
+    #[cfg(not(target_os = "windows"))]
     let require_camera = startup_state
         .as_ref()
         .map(|s| s.require_camera.load(Ordering::Relaxed))
         .unwrap_or(true);
+    #[cfg(not(target_os = "windows"))]
     let require_microphone = startup_state
         .as_ref()
         .map(|s| s.require_microphone.load(Ordering::Relaxed))
@@ -393,7 +402,9 @@ pub fn get_startup_permission_checklist(
         None => false,
     };
 
-    let pending_exam_url = {
+    let pending_exam_url = if cfg!(target_os = "windows") {
+        None
+    } else {
         let state = app.state::<StartupPermissionsState>();
         let lock = state.pending_launch_url.lock().unwrap();
         lock.clone()
@@ -421,6 +432,18 @@ pub fn request_os_permission(
     app: AppHandle,
     permission_id: String,
 ) -> Result<PermissionChecklistItem, String> {
+    #[cfg(target_os = "windows")]
+    if matches!(permission_id.as_str(), "camera" | "microphone") {
+        let policy = app.get_webview_window("exam-kiosk")
+            .as_ref().and_then(crate::assessment_policy::current_policy);
+        let required = policy.is_some_and(|policy| match permission_id.as_str() {
+            "camera" => policy.require_camera,
+            _ => policy.require_microphone,
+        });
+        if !required {
+            return Err("This permission is not required for the assessment.".to_string());
+        }
+    }
     eprintln!("[CodeSkill LockDown IPC] request_os_permission invoked for: {}", permission_id);
     let item = request_permission_by_id(&app, &permission_id);
     Ok(item)
@@ -432,6 +455,10 @@ pub fn complete_permission_onboarding(
 ) -> Result<CompleteOnboardingResult, String> {
     eprintln!("[CodeSkill LockDown IPC] complete_permission_onboarding invoked");
     let items = inspect_live_permissions(&app);
+    #[cfg(target_os = "windows")]
+    if items.iter().any(|item| item.required && item.status != "granted") {
+        return Err("Resolve the remaining Windows security requirements before continuing.".to_string());
+    }
     let mut map = HashMap::new();
     for item in &items {
         map.insert(item.id.clone(), item.status.clone());
@@ -462,7 +489,9 @@ pub fn complete_permission_onboarding(
         "Permissions onboarding successfully completed and persisted to permissions_setup_state.json",
     );
 
-    let target_url = {
+    let target_url = if cfg!(target_os = "windows") {
+        None
+    } else {
         let state = app.state::<StartupPermissionsState>();
         let mut pending = state.pending_launch_url.lock().unwrap();
         pending.take()
