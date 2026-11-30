@@ -1111,6 +1111,46 @@ pub fn start_security_watchdog(app_handle: tauri::AppHandle) {
                 }
             }
 
+            // NSWorkspace process enumeration is authoritative for Preview's GUI app
+            // identity. Monitor it throughout an active macOS exam and record both the
+            // attempt and the result of the graceful close request.
+            #[cfg(target_os = "macos")]
+            if crate::kiosk_os::KIOSK_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+                && crate::kiosk_os::preview_is_running()
+                && should_emit(&mut last_emitted, "APPLE_PREVIEW_RUNNING")
+            {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                log_diagnostic_entry(
+                    "ERROR",
+                    "RESTRICTED_APP",
+                    "Apple Preview launched during an active examination; requesting graceful termination.",
+                );
+                let result = crate::kiosk_os::ensure_preview_closed();
+                let message = match result {
+                    Ok(()) => "Apple Preview was closed after detection during the examination.".to_string(),
+                    Err(error) => format!("Apple Preview could not be closed during the examination: {}", error),
+                };
+                crate::flight_recorder::record_event(
+                    "ERROR",
+                    "SECURITY_WATCHDOG",
+                    "SCENARIO_D_WATCHDOG",
+                    "APPLE_PREVIEW_RUNNING",
+                    "violation",
+                    serde_json::json!({ "message": message }),
+                );
+                let _ = app_handle.emit(
+                    "exam:environment-violation",
+                    EnvironmentViolationEvent {
+                        violation_type: "APPLE_PREVIEW_RUNNING".to_string(),
+                        message,
+                        timestamp: now,
+                    },
+                );
+            }
+
             // Check stealth overlay windows
             let overlays = check_stealth_overlay_windows();
             if !overlays.is_empty() && should_emit(&mut last_emitted, "OVERLAY_WINDOW_DETECTED") {
@@ -1780,9 +1820,19 @@ pub fn list_blocking_apps() -> Result<Vec<BlockingAppInfo>, String> {
 #[tauri::command]
 pub fn kill_blocking_app(pid: u32, force: bool) -> Result<bool, String> {
     let blocking = list_blocking_apps()?;
-    if !blocking.iter().any(|a| a.pid == pid) {
-        return Err(format!("PID {} is not in the list of recognized blocking applications", pid));
-    }
+    let blocking_app = blocking
+        .iter()
+        .find(|app| app.pid == pid)
+        .ok_or_else(|| format!("PID {} is not in the list of recognized blocking applications", pid))?;
+
+    // Preview may have unsaved documents. Keep its diagnostic action graceful even
+    // when the shared UI asks to force-close all detected applications.
+    #[cfg(target_os = "macos")]
+    let force = if blocking_app.bundle_or_path.eq_ignore_ascii_case("com.apple.preview") {
+        false
+    } else {
+        force
+    };
 
     log_diagnostic_entry("INFO", "SECURITY", &format!("Terminating blocking application PID {} (force={})", pid, force));
 

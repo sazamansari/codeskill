@@ -1188,15 +1188,22 @@ function AssessmentAttempt({ id }: { id: string }) {
       }
       responsesRef.current = initialResponses;
       setResponses(initialResponses);
-      setLoadedAssessmentId(id);
 
       if (isLockdownClient() && !isWindowsLockdownClient()) {
         try {
           await engageOsKiosk();
         } catch (kioskErr) {
-          console.warn("Failed to engage OS kiosk:", kioskErr);
+          const detail = typeof kioskErr === "string"
+            ? kioskErr
+            : kioskErr instanceof Error
+              ? kioskErr.message
+              : "The secure examination environment could not be enabled.";
+          throw new Error(detail || "The secure examination environment could not be enabled.");
         }
       }
+
+      // Do not expose the exam surface until native macOS lockdown has started.
+      setLoadedAssessmentId(id);
     } catch (err: any) {
       // Keep the verified camera handoff available for a retry in this webview.
       releaseAssessmentStream(id);

@@ -475,6 +475,10 @@ pub fn lockdown_hardening_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                     : null;
             if (!invoker) return;
 
+            // The bundled startup screen owns its own integrated status dock. The
+            // Shadow-DOM dock is reserved for portal pages to avoid rendering both.
+            if (window.location.protocol === 'tauri:' || window.location.host === 'tauri.localhost') return;
+
             var host = document.createElement('div');
             host.id = 'codeskill-lockdown-frame-controls';
             host.setAttribute('data-lockdown-frame-controls', 'true');

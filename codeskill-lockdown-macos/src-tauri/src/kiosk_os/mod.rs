@@ -8,6 +8,16 @@ use crate::state_persistence::{save_persisted_exam_session, PersistedExamSession
 
 pub(crate) static KIOSK_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+#[cfg(target_os = "macos")]
+pub(crate) fn ensure_preview_closed() -> Result<(), String> {
+    macos_impl::ensure_preview_closed()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn preview_is_running() -> bool {
+    macos_impl::preview_is_running()
+}
+
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
@@ -219,6 +229,11 @@ pub fn enable_kiosk_mode(
     #[allow(unused_variables)]
     proctoring_enabled: Option<bool>,
 ) -> Result<(), String> {
+    // Fail closed before marking kiosk state dirty or activating any OS restrictions.
+    // Preview can expose documents, so it must be gone before an exam begins.
+    #[cfg(target_os = "macos")]
+    ensure_preview_closed()?;
+
     clear_os_clipboard();
 
     let app = window.app_handle().clone();

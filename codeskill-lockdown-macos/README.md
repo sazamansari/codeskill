@@ -29,6 +29,8 @@
 - **Legacy Plain-Text Log:** `~/Library/Application Support/com.codeskill.lockdown/lockdown.log`
 - **Diagnostic Export:** Click **Save Diagnostic Log Bundle (.zip)** on `/lockdown-system-check` (or open in Finder via `open ~/Library/Logs/com.codeskill.lockdown`).
 
+See [MACOS-UI-AND-LOCKDOWN-AUDIT.md](MACOS-UI-AND-LOCKDOWN-AUDIT.md) for the UI root-cause findings, Preview termination behavior, verification status, and macOS entitlement and kiosk limitations.
+
 ---
 
 ## 3. Running Locally & Unsigned Builds
