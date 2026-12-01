@@ -144,6 +144,7 @@ resource "aws_db_instance" "main" {
   backup_retention_period      = var.backup_retention_period
   backup_window                = "19:00-20:00"
   maintenance_window           = "Sun:20:30-Sun:21:30"
+  allow_major_version_upgrade  = var.allow_major_version_upgrade
   auto_minor_version_upgrade   = true
   copy_tags_to_snapshot        = true
   performance_insights_enabled = can(regex("^db\\.(t2|t3|t4g)\\.micro$", var.instance_class)) ? false : var.performance_insights_enabled
