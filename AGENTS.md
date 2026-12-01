@@ -11,6 +11,9 @@
   - `backend-nestjs/`: NestJS 11 API, Apollo GraphQL, Socket.IO WebSockets, BullMQ Judge.
   - `frontend-v2/`: Next.js 16 App Router (React 19, Webpack).
   - `codeskill-lockdown/`: Cross-platform desktop kiosk exam browser (Tauri v2, Rust) for Windows, macOS, and Linux. Completely decoupled from web/backend runtimes.
+- Standardized Runtime & Toolchain (`.nvmrc`, `.node-version`, `engines` in both workspaces):
+  - Node.js `22` (`>=22 <23`, matching production Docker `node:22-alpine` and CI), npm `10` (`>=10 <11`).
+  - TypeScript `^5.9.3` and `@types/node` `^22.20.7` aligned across `backend-nestjs` and `frontend-v2`.
 - Infrastructure and ops code:
   - `terraform/`: AWS infrastructure definitions (`dev`, `production`, `judges` environments and 22 child modules).
   - `deployment/`: Docker compose files, Nginx reverse proxies, Piston/Judge0 runner configs.
