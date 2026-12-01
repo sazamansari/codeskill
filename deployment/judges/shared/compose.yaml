@@ -31,7 +31,7 @@ services:
     stop_signal: SIGQUIT
     stop_grace_period: 60s
   judge0-db:
-    image: postgres:16.2-bookworm
+    image: postgres:16-alpine
     env_file: ./config/judge0.conf
     command: ['postgres', '-c', 'shared_buffers=32MB', '-c', 'max_connections=20']
     volumes: ['judge0-data:/var/lib/postgresql/data']

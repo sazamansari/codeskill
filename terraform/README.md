@@ -32,7 +32,7 @@ Modular, production-grade, cost-optimized AWS infrastructure for the **CodeSkill
                (PostgreSQL: 5432)
                       │
         ┌─────────────▼─────────────┐
-        │    RDS PostgreSQL 15.7    │
+        │    RDS PostgreSQL 16      │
         │  Instance: db.t4g.micro   │
         │  Storage: 20 GiB gp3      │
         │  Subnets: Isolated DB     │

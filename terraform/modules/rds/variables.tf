@@ -7,7 +7,13 @@ variable "name_prefix" {
 variable "engine_version" {
   description = "PostgreSQL engine version"
   type        = string
-  default     = "14"
+  default     = "16"
+}
+
+variable "allow_major_version_upgrade" {
+  description = "Whether to allow in-place PostgreSQL major version upgrades (keep false by default; enable only during an approved maintenance window after taking a manual snapshot)"
+  type        = bool
+  default     = false
 }
 
 variable "parameter_group_name" {
