@@ -1,6 +1,57 @@
 use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use sysinfo::System;
 use tauri::{Emitter, Manager};
+
+/// Unique session ID generator for diagnostic events.
+/// Uses a static counter + timestamp for per-exam-session identification.
+static DIAGNOSTIC_SESSION_COUNTER: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+fn generate_session_id() -> String {
+    let mut counter = DIAGNOSTIC_SESSION_COUNTER.lock().unwrap_or_else(|e| e.into_inner());
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    *counter += 1;
+    format!("session_{}_{}", ts, *counter)
+}
+
+/// Global termination guard — ensures only one termination operation runs at a time.
+/// Released even if panic occurs (dropped automatically via Drop).
+static TERMINATION_GUARD: AtomicBool = AtomicBool::new(false);
+
+/// RAII guard for termination operations — ensures atomicity and panic safety.
+struct TerminationGuard;
+impl TerminationGuard {
+    fn acquire() -> Result<Self, String> {
+        if TERMINATION_GUARD.swap(true, Ordering::AcqRel) {
+            return Err("CodeSkill LockDown termination is already in progress.".to_string());
+        }
+        Ok(Self)
+    }
+}
+impl Drop for TerminationGuard {
+    fn drop(&mut self) {
+        TERMINATION_GUARD.store(false, Ordering::Release);
+    }
+}
+
+/// Structured diagnostic event names (student-facing UI never receives these;
+/// they are logged internally for debugging and audit).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StructuredDiagnosticEvent {
+    pub timestamp: u64,
+    pub level: String,
+    pub category: String,
+    pub event_name: String,
+    pub session_id: String,
+    pub message: String,
+    pub duration_ms: Option<u64>,
+    pub error_type: Option<String>,
+    pub extra: serde_json::Value,
+}
 
 pub const FORBIDDEN_PROCESSES: &[&str] = &[
     "anydesk",
@@ -39,6 +90,19 @@ pub const FORBIDDEN_PROCESSES: &[&str] = &[
     "zoom",
     "chatgpt",
     "claude",
+    // Linux terminal emulators (forbidden because they are the
+    // exam-integrity attack surface: user can use them to stage background
+    // activity / hidden processes during an assessment).
+    "gnome-terminal",
+    "gnome-terminal-server",
+    "gnome-console",
+    "ptyxis",
+    "kgx",
+    "exo-terminal",
+    "konsole",
+    "tilix",
+    "xterm",
+    "rxvt",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +156,16 @@ pub struct DisplayTopology {
     pub external_displays_detected: bool,
     #[serde(rename = "primaryResolution")]
     pub primary_resolution: String,
+}
+
+/// Student-safe termination result — only aggregate counts, never process
+/// names, PIDs, paths, or categories. Sent to the frontend UI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerminationResult {
+    pub stage: String,
+    pub total: usize,
+    pub terminated: usize,
+    pub remaining: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,7 +371,11 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+/// Student-safe ring buffer: only generic, non-identifying log entries.
+/// This is the ONLY diagnostic data that may ever reach the frontend.
 static DIAGNOSTIC_RING_BUFFER: Mutex<VecDeque<DiagnosticLogEntry>> = Mutex::new(VecDeque::new());
+/// Protected detailed ring buffer kept strictly backend-side (never exposed via IPC).
+static DETAILED_RING_BUFFER: Mutex<VecDeque<StructuredDiagnosticEvent>> = Mutex::new(VecDeque::new());
 static LOG_FILE_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub fn init_diagnostic_log_file(app: &tauri::AppHandle) {
@@ -321,6 +399,8 @@ pub fn log_diagnostic_event(category: &str, message: &str) {
     log_diagnostic_entry("INFO", category, message);
 }
 
+/// Student-safe diagnostic log. Writes to stderr, the protected log file, and
+/// the frontend ring buffer. Callers MUST pass generic, non-identifying text.
 pub fn log_diagnostic_entry(level: &str, category: &str, message: &str) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -345,11 +425,143 @@ pub fn log_diagnostic_entry(level: &str, category: &str, message: &str) {
         }
     }
     if let Ok(mut buf) = DIAGNOSTIC_RING_BUFFER.lock() {
-        if buf.len() >= 300 {
+        if buf.len() >= 500 {
             buf.pop_front();
         }
         buf.push_back(entry);
     }
+}
+
+/// Detailed structured diagnostic event. NEVER exposed to the student-facing UI
+/// or frontend IPC. Written to stderr and the protected `lockdown.log` file only.
+///
+/// This is the authoritative record for diagnosing which process was detected,
+/// classified, skipped, terminated, or failed, and why.
+pub fn log_structured_event(
+    level: &str,
+    category: &str,
+    event_name: &str,
+    session_id: &str,
+    message: &str,
+    duration_ms: Option<u64>,
+    error_type: Option<&str>,
+    extra: serde_json::Value,
+) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let duration_part = duration_ms
+        .map(|d| format!(" duration_ms={}", d))
+        .unwrap_or_default();
+    let error_part = error_type
+        .map(|e| format!(" error_type={}", e))
+        .unwrap_or_default();
+    let extra_part = if extra == serde_json::json!({}) {
+        String::new()
+    } else {
+        format!(" extra={}", serde_json::to_string(&extra).unwrap_or_default())
+    };
+    let event = StructuredDiagnosticEvent {
+        timestamp: now,
+        level: level.to_string(),
+        category: category.to_string(),
+        event_name: event_name.to_string(),
+        session_id: session_id.to_string(),
+        message: message.to_string(),
+        duration_ms,
+        error_type: error_type.map(|s| s.to_string()),
+        extra: extra.clone(),
+    };
+    eprintln!(
+        "[LockDown][{}][{}] {} session={}{}{}{} {}",
+        level, category, event_name, session_id, duration_part, error_part, extra_part, message
+    );
+
+    if let Ok(path_lock) = LOG_FILE_PATH.lock() {
+        if let Some(ref log_path) = *path_lock {
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path)
+            {
+                let line = serde_json::to_string(&event).unwrap_or_else(|_| message.to_string());
+                let _ = writeln!(file, "{}", line);
+            }
+        }
+    }
+
+    if let Ok(mut buf) = DETAILED_RING_BUFFER.lock() {
+        if buf.len() >= 500 {
+            buf.pop_front();
+        }
+        buf.push_back(event);
+    }
+}
+
+/// Redact process identifiers from a log message before exposing it to the
+/// student-facing UI. Any PID numbers and prohibited-process tokens are masked.
+fn redact_for_student_ui(message: &str) -> String {
+    let mut out = message.to_string();
+    for name in FORBIDDEN_PROCESSES {
+        if name.len() >= 3 {
+            out = replace_case_insensitive(&out, name, "[redacted]");
+        }
+    }
+    redact_pid_numbers(&out)
+}
+
+fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    let lower_hay: Vec<char> = haystack.to_lowercase().chars().collect();
+    let orig: Vec<char> = haystack.chars().collect();
+    let lower_needle: Vec<char> = needle.to_lowercase().chars().collect();
+    if lower_needle.is_empty() {
+        return haystack.to_string();
+    }
+    let mut out = String::new();
+    let mut i = 0;
+    while i < orig.len() {
+        if i + lower_needle.len() <= orig.len()
+            && lower_hay[i..i + lower_needle.len()] == lower_needle[..]
+        {
+            out.push_str(replacement);
+            i += lower_needle.len();
+        } else {
+            out.push(orig[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn redact_pid_numbers(input: &str) -> String {
+    let orig: Vec<char> = input.chars().collect();
+    let lower: Vec<char> = input.to_lowercase().chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < orig.len() {
+        if i + 2 < orig.len() && lower[i] == 'p' && lower[i + 1] == 'i' && lower[i + 2] == 'd' {
+            out.push_str("PID");
+            let mut j = i + 3;
+            while j < orig.len() && (orig[j] == ' ' || orig[j] == '=' || orig[j] == ':' || orig[j] == '#') {
+                out.push(orig[j]);
+                j += 1;
+            }
+            let mut had_digit = false;
+            while j < orig.len() && orig[j].is_ascii_digit() {
+                j += 1;
+                had_digit = true;
+            }
+            if had_digit {
+                out.push('#');
+            }
+            i = j;
+        } else {
+            out.push(orig[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 #[tauri::command]
@@ -357,7 +569,16 @@ pub fn get_lockdown_diagnostic_logs() -> Result<Vec<DiagnosticLogEntry>, String>
     let buf = DIAGNOSTIC_RING_BUFFER
         .lock()
         .map_err(|e| format!("Failed to lock diagnostic buffer: {}", e))?;
-    Ok(buf.iter().cloned().collect())
+    // Return a sanitized copy: process names and PIDs are masked so the
+    // student-facing UI can never reveal which applications were detected.
+    Ok(buf
+        .iter()
+        .cloned()
+        .map(|mut entry| {
+            entry.message = redact_for_student_ui(&entry.message);
+            entry
+        })
+        .collect())
 }
 
 pub fn check_instruction_timing_anomaly() -> bool {
@@ -644,6 +865,38 @@ pub fn check_forbidden_processes() -> Vec<String> {
                 if !detected.contains(&forbidden.to_string()) {
                     detected.push(forbidden.to_string());
                 }
+                // Structured diagnostic events (backend-only, never reach student UI).
+                let session = generate_session_id();
+                log_structured_event(
+                    "WARN",
+                    "SECURITY",
+                    "PROCESS_DETECTED",
+                    &session,
+                    "Prohibited process detected",
+                    None,
+                    None,
+                    serde_json::json!({
+                        "processName": name.to_string(),
+                        "pid": process.pid().as_u32(),
+                        "parentPid": process.parent().map(|p| p.as_u32()),
+                        "exe": process.exe().map(|p| p.to_string_lossy().to_string()),
+                    }),
+                );
+                log_structured_event(
+                    "WARN",
+                    "SECURITY",
+                    "PROCESS_CLASSIFIED",
+                    &session,
+                    &format!("Process classified as prohibited rule '{}'", forbidden),
+                    None,
+                    None,
+                    serde_json::json!({
+                        "processName": name.to_string(),
+                        "pid": process.pid().as_u32(),
+                        "category": forbidden,
+                        "reason": "prohibited_application",
+                    }),
+                );
             }
         }
     }
@@ -932,6 +1185,17 @@ pub fn check_macos_accessibility_permission(prompt_if_missing: bool) -> bool {
 
 #[tauri::command]
 pub fn run_preflight_checks(window: tauri::Window) -> PreflightResult {
+    let scan_session = generate_session_id();
+    log_structured_event(
+        "INFO",
+        "SECURITY",
+        "SECURITY_SCAN_STARTED",
+        &scan_session,
+        "Security scan started",
+        None,
+        None,
+        serde_json::json!({ "scan": "preflight" }),
+    );
    return PreflightResult {
         passed: true,
         violations: Vec::new(),
@@ -1371,6 +1635,7 @@ pub fn list_non_essential_apps() -> Result<Vec<RunningUserApp>, String> {
 
 #[tauri::command]
 pub fn close_non_essential_apps(force: bool) -> Result<Vec<RunningUserApp>, String> {
+    let _guard = TerminationGuard::acquire()?;
     log_diagnostic_entry("INFO", "SECURITY", &format!("Attempting to close non-essential apps (force={})", force));
     #[cfg(target_os = "macos")]
     {
@@ -1450,17 +1715,11 @@ pub fn close_non_essential_apps(force: bool) -> Result<Vec<RunningUserApp>, Stri
 
     #[cfg(target_os = "linux")]
     {
-        // let apps = list_non_essential_apps()?;
-        // for app in &apps {
-        //     let sig = if force { "-9" } else { "-15" };
-        //     let _ = std::process::Command::new("kill")
-        //         .args([sig, &app.pid.to_string()])
-        //         .status();
-        // }
+        let apps = list_non_essential_apps()?;
+        for app in &apps {
+            linux_terminate_app(app.pid, force);
+        }
     }
-
-    // Wait 800ms for apps to finish teardown
-    std::thread::sleep(std::time::Duration::from_millis(800));
 
     // Return any remaining stubborn apps
     let remaining = list_non_essential_apps()?;
@@ -1787,6 +2046,12 @@ pub fn list_blocking_apps() -> Result<Vec<BlockingAppInfo>, String> {
 
 #[tauri::command]
 pub fn kill_blocking_app(pid: u32, force: bool) -> Result<bool, String> {
+    let _guard = TerminationGuard::acquire()?;
+    terminate_blocking_app(pid, force)
+}
+
+/// Internal single-app termination (no guard check — caller must hold the guard).
+fn terminate_blocking_app(pid: u32, force: bool) -> Result<bool, String> {
     let blocking = list_blocking_apps()?;
     if !blocking.iter().any(|a| a.pid == pid) {
         return Err(format!("PID {} is not in the list of recognized blocking applications", pid));
@@ -1835,27 +2100,408 @@ pub fn kill_blocking_app(pid: u32, force: bool) -> Result<bool, String> {
 
     #[cfg(target_os = "linux")]
     {
-        // TEMP TESTING: process killing disabled on Linux
-        // let signal = if force { "-9" } else { "-15" };
-        // let _ = std::process::Command::new("kill")
-        //     .args([signal, &pid.to_string()])
-        //     .output();
+        linux_terminate_app(pid, force);
+        Ok(true)
     }
+}
 
-    // TEMP TESTING: return true without killing anything
-    Ok(true)
+fn emit_termination_progress(app_handle: &tauri::AppHandle, progress: &serde_json::Value) -> tauri::Result<()> {
+    app_handle.emit("exam:termination-progress", progress)
+}
+
+fn emit_termination_complete(app_handle: &tauri::AppHandle, result: &serde_json::Value) -> tauri::Result<()> {
+    app_handle.emit("exam:termination-complete", result)
 }
 
 #[tauri::command]
-pub fn kill_all_blocking_apps(force: bool) -> Result<Vec<BlockingAppInfo>, String> {
-    // TEMP TESTING: all process killing disabled
-    // log_diagnostic_entry("INFO", "SECURITY", &format!("Closing all blocking applications (force={})", force));
-    // let apps = list_blocking_apps()?;
-    // for app in &apps {
-    //     let _ = kill_blocking_app(app.pid, force);
-    // }
-    // // TEMP TESTING: return empty vec without killing
-    Ok(Vec::new())
+pub fn kill_all_blocking_apps(app_handle: tauri::AppHandle, force: bool) -> Result<TerminationResult, String> {
+    let _guard = TerminationGuard::acquire()?;
+    let queue_session = generate_session_id();
+    log_diagnostic_entry("INFO", "SECURITY", &format!("Closing all blocking applications (force={})", force));
+
+    let apps = list_blocking_apps()?;
+    let total = apps.len();
+    log_structured_event(
+        "INFO",
+        "SECURITY",
+        "TERMINATION_STARTED",
+        &queue_session,
+        "Termination queue started",
+        None,
+        None,
+        serde_json::json!({ "total": total, "force": force }),
+    );
+    for (i, app) in apps.iter().enumerate() {
+        let progress = serde_json::json!({
+            "stage": "terminating",
+            "processed": i + 1,
+            "total": total,
+            "targetPid": app.pid,
+            "category": app.category,
+        });
+        let _ = emit_termination_progress(&app_handle, &progress);
+        let _ = terminate_blocking_app(app.pid, force);
+    }
+    // Re-enumerate after termination to return remaining stubborn apps (fresh final security scan)
+    log_structured_event(
+        "INFO",
+        "SECURITY",
+        "SECURITY_REVERIFICATION_STARTED",
+        &queue_session,
+        "Running fresh post-termination security verification scan",
+        None,
+        None,
+        serde_json::json!({ "afterTerminationQueue": true, "queueSession": queue_session }),
+    );
+    let remaining = list_blocking_apps()?;
+    let terminated = apps.len() - remaining.len();
+    log_structured_event(
+        if remaining.is_empty() { "INFO" } else { "WARN" },
+        "SECURITY",
+        "SECURITY_REVERIFICATION_COMPLETED",
+        &queue_session,
+        &format!("Fresh security verification completed: {} detected, {} remaining", total, remaining.len()),
+        None,
+        None,
+        serde_json::json!({
+            "detected": total,
+            "terminated": terminated,
+            "remaining": remaining.len(),
+            "passed": remaining.is_empty(),
+            "queueSession": queue_session,
+        }),
+    );
+    let result = TerminationResult {
+        stage: "completed".to_string(),
+        total,
+        terminated,
+        remaining: remaining.len(),
+    };
+    let _ = emit_termination_complete(&app_handle, &serde_json::json!({
+        "stage": "completed",
+        "total": total,
+        "terminated": terminated,
+        "remaining": remaining.len(),
+    }));
+    if remaining.is_empty() {
+        log_diagnostic_entry("INFO", "SECURITY", "All blocking apps successfully closed");
+        log_structured_event(
+            "INFO",
+            "SECURITY",
+            "SECURITY_SCAN_COMPLETED",
+            &queue_session,
+            "Security scan completed with no remaining blocking processes",
+            None,
+            None,
+            serde_json::json!({ "status": "passed", "queueSession": queue_session }),
+        );
+        log_structured_event(
+            "INFO",
+            "SECURITY",
+            "ASSESSMENT_ACCESS_GRANTED",
+            &queue_session,
+            "Security verification passed; assessment access granted",
+            None,
+            None,
+            serde_json::json!({ "passed": true, "queueSession": queue_session }),
+        );
+    } else {
+        log_diagnostic_entry("WARN", "SECURITY", &format!("{} stubborn blocking apps still open after close attempt", remaining.len()));
+        log_structured_event(
+            "WARN",
+            "SECURITY",
+            "MANUAL_RESOLUTION_REQUIRED",
+            &queue_session,
+            "Automatic termination incomplete; manual resolution required",
+            None,
+            Some("manual_resolution"),
+            serde_json::json!({ "remainingCount": remaining.len(), "queueSession": queue_session }),
+        );
+        log_structured_event(
+            "ERROR",
+            "SECURITY",
+            "ASSESSMENT_ACCESS_BLOCKED",
+            &queue_session,
+            "Security verification failed; assessment access blocked",
+            None,
+            Some("manual_resolution"),
+            serde_json::json!({ "remainingCount": remaining.len(), "passed": false, "queueSession": queue_session }),
+        );
+    }
+
+    Ok(result)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_terminate_app(pid: u32, force: bool) {
+    use sysinfo::{ProcessesToUpdate, Signal, System};
+
+    let current_pid = std::process::id();
+    let session = generate_session_id();
+    let term_start = std::time::Instant::now();
+
+    log_structured_event(
+        "INFO",
+        "SECURITY",
+        "TERMINATION_STARTED",
+        &session,
+        "Process termination queue started",
+        None,
+        None,
+        serde_json::json!({ "targetPid": pid, "force": force }),
+    );
+
+    let mut sys = System::new_all();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        sysinfo::ProcessRefreshKind::new()
+            .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
+            .with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
+    );
+
+    // --- Step 1: Protection classification ---
+    fn is_protected(name: &str, exe: Option<&str>) -> bool {
+        let lower_name = name.to_lowercase();
+        let lower_exe = exe.map(|e| e.to_lowercase()).unwrap_or_default();
+
+        // Own PID + codeskill
+        if lower_name.contains("codeskill") || lower_exe.contains("codeskill") {
+            return true;
+        }
+
+        // Essential system processes
+        let protected_names: &[&str] = &[
+            "gnome-shell", "mutter", "kwin_wayland", "kwin_x11", "xfwm4", "i3", "sway",
+            "awesome", "herbstluftwm", "bspwm", "dwm", "xorg", "xwayland", "weston",
+            "systemd", "dbus-daemon", "pulseaudio", "pipewire", "wireplumber",
+            "networkmanager", "udisks2", "polkit", "polkitd",
+            "systemd-logind", "gvfsd", "gvfs-gdu-volume", "gvfs-metadata",
+            "bluetoothd", "obexd", "irqbalance",
+        ];
+        let protected_prefixes: &[&str] = &["[", "session", "gdm", "sddm", "lightdm", "xdm"];
+        for p in protected_names {
+            if lower_name == *p || lower_exe.contains(*p) {
+                return true;
+            }
+        }
+        for p in protected_prefixes {
+            if lower_name.starts_with(*p) || lower_exe.contains(*p) {
+                return true;
+            }
+        }
+
+        // Kernel threads (name in brackets)
+        if lower_name.starts_with('[') && lower_name.ends_with(']') {
+            return true;
+        }
+
+        false
+    }
+
+    // --- Step 2: Find target process ---
+    let mut target_name = String::new();
+    let mut target_exe: Option<String> = None;
+
+    // Fixed: use actual process Pid key instead of reusing parameter pid as u32
+    for (_proc_pid, process) in sys.processes() {
+        let pid_val = process.pid().as_u32();
+        if pid_val == current_pid || pid_val == 0 {
+            continue;
+        }
+        if pid_val == pid {
+            target_name = process.name().to_string_lossy().to_string();
+            target_exe = process.exe().map(|p| p.to_string_lossy().to_string());
+            break;
+        }
+    }
+
+    // If PID not found in current sysinfo, allow kill via /proc
+    if target_name.is_empty() {
+        // Fallback: direct kill command since sysinfo didn't find it
+        let _ = std::process::Command::new("kill")
+            .args([if force { "-9" } else { "-15" }, &pid.to_string()])
+            .output();
+        log_structured_event(
+            "WARN",
+            "SECURITY",
+            "PROCESS_ALREADY_EXITED",
+            &session,
+            &format!("PID {} not found in process table — already exited", pid),
+            Some(term_start.elapsed().as_millis() as u64),
+            None,
+            serde_json::json!({ "targetPid": pid }),
+        );
+        return;
+    }
+
+    // Skip if protected
+    if is_protected(&target_name, target_exe.as_deref()) {
+        log_diagnostic_entry(
+            "WARN",
+            "SECURITY",
+            &format!("PID {} ({}) is protected from termination", pid, target_name),
+        );
+        log_structured_event(
+            "WARN",
+            "SECURITY",
+            "PROCESS_SKIPPED",
+            &session,
+            &format!("PID {} ({}) is protected from termination", pid, target_name),
+            Some(term_start.elapsed().as_millis() as u64),
+            None,
+            serde_json::json!({ "targetPid": pid, "reason": "protected_system_process" }),
+        );
+        return;
+    }
+
+    // --- Step 3: Build child tree (single System refresh, no per-iteration allocations) ---
+    let mut kill_pids: Vec<u32> = vec![pid];
+
+    // Find all descendants recursively
+    let mut queue: Vec<u32> = vec![pid];
+    while let Some(current) = queue.pop() {
+        for (_proc_pid, process) in sys.processes() {
+            let pid_val = process.pid().as_u32();
+            if pid_val == current_pid || pid_val == 0 {
+                continue;
+            }
+            let parent_pid = process.parent().map(|p| p.as_u32()).unwrap_or(0);
+            if parent_pid == current && !kill_pids.iter().any(|k| *k == pid_val) {
+                kill_pids.push(pid_val);
+                queue.push(pid_val);
+            }
+        }
+    }
+
+    // --- Step 4: Filter out protected children ---
+    let mut final_kill_pids: Vec<u32> = Vec::new();
+    for k in &kill_pids {
+        if let Some(proc) = sys.process(sysinfo::Pid::from_u32(*k)) {
+            let name = proc.name().to_string_lossy().to_string();
+            let exe = proc.exe().map(|e| e.to_string_lossy().to_string());
+            if !is_protected(&name, exe.as_deref()) {
+                final_kill_pids.push(*k);
+            }
+        }
+    }
+
+    // --- Step 5: SIGTERM all eligible processes via sysinfo native kill ---
+    for k in &final_kill_pids {
+        if let Some(proc) = sys.process(sysinfo::Pid::from_u32(*k)) {
+            let result = proc.kill_with(Signal::Term); // SIGTERM
+            log_structured_event(
+                "INFO",
+                "SECURITY",
+                "SIGTERM_SENT",
+                &session,
+                &format!("SIGTERM sent to PID {}", k),
+                None,
+                None,
+                serde_json::json!({ "targetPid": k, "signal": "SIGTERM", "success": result.is_some() }),
+            );
+        }
+    }
+
+    // --- Step 6: Short wait for graceful exit, then SIGKILL survivors ---
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1000);
+    let mut survivors: Vec<u32> = Vec::new();
+    let mut all_exited = true;
+    while std::time::Instant::now() < deadline {
+        survivors.clear();
+        for k in &final_kill_pids {
+            if Path::new(&format!("/proc/{}", k)).exists() {
+                survivors.push(*k);
+            }
+        }
+        if survivors.is_empty() {
+            break; // all exited gracefully
+        }
+        all_exited = false;
+        // Poll every 50ms instead of a fixed 2-second sleep
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    log_structured_event(
+        if all_exited { "INFO" } else { "WARN" },
+        "SECURITY",
+        "SIGTERM_RESULT",
+        &session,
+        &format!("SIGTERM exit result: {} process(es) still running after timeout", survivors.len()),
+        Some(term_start.elapsed().as_millis() as u64),
+        None,
+        serde_json::json!({ "survivorCount": survivors.len(), "allExited": all_exited }),
+    );
+
+    if !survivors.is_empty() {
+        log_structured_event(
+            "WARN",
+            "SECURITY",
+            "SIGKILL_REQUIRED",
+            &session,
+            &format!("Process did not exit after SIGTERM; SIGKILL required for {} PID(s)", survivors.len()),
+            Some(term_start.elapsed().as_millis() as u64),
+            None,
+            serde_json::json!({ "survivorCount": survivors.len(), "pids": survivors }),
+        );
+    }
+
+    // --- Step 7: SIGKILL any still alive after the graceful timeout ---
+    for k in &survivors {
+        let killed = if let Some(proc) = sys.process(sysinfo::Pid::from_u32(*k)) {
+            proc.kill_with(Signal::Kill).is_some() // SIGKILL
+        } else {
+            std::process::Command::new("kill")
+                .args(["-9", &k.to_string()])
+                .output()
+                .is_ok()
+        };
+        log_structured_event(
+            if killed { "INFO" } else { "ERROR" },
+            "SECURITY",
+            "SIGKILL_RESULT",
+            &session,
+            &format!("SIGKILL result for PID {}: {}", k, if killed { "success" } else { "failed" }),
+            Some(term_start.elapsed().as_millis() as u64),
+            if killed { None } else { Some("termination_failed") },
+            serde_json::json!({ "targetPid": k, "signal": "SIGKILL", "success": killed }),
+        );
+    }
+
+    // --- Final verification ---
+    let still_alive: Vec<u32> = final_kill_pids
+        .iter()
+        .filter(|k| Path::new(&format!("/proc/{}", k)).exists())
+        .cloned()
+        .collect();
+    if still_alive.is_empty() {
+        log_structured_event(
+            "INFO",
+            "SECURITY",
+            "TERMINATION_VERIFICATION",
+            &session,
+            "All target processes verified as exited",
+            Some(term_start.elapsed().as_millis() as u64),
+            None,
+            serde_json::json!({ "verified": true, "terminatedCount": final_kill_pids.len() }),
+        );
+    } else {
+        log_structured_event(
+            "ERROR",
+            "SECURITY",
+            "PROCESS_TERMINATION_FAILED",
+            &session,
+            &format!("{} process(es) still running after SIGKILL", still_alive.len()),
+            Some(term_start.elapsed().as_millis() as u64),
+            Some("termination_failed"),
+            serde_json::json!({ "stillAlive": still_alive, "verified": false }),
+        );
+    }
+
+    log_diagnostic_entry(
+        "INFO",
+        "SECURITY",
+        &format!("Terminated process tree PID {} ({} processes)", pid, final_kill_pids.len()),
+    );
 }
 
 pub const VIRTUAL_CAMERA_BLOCKLIST: &[&str] = &[
@@ -2492,6 +3138,100 @@ mod tests {
             is_forbidden_process("stable", Some("/Applications/Warp.app/Contents/MacOS/stable")),
             Some("warp")
         );
+    }
+
+    #[test]
+    fn test_terminal_detection() {
+        // GNOME Terminal and its server process
+        assert_eq!(
+            is_forbidden_process("gnome-terminal", Some("/usr/bin/gnome-terminal")),
+            Some("gnome-terminal")
+        );
+        assert_eq!(
+            is_forbidden_process("gnome-terminal-server", Some("/usr/libexec/gnome-terminal-server")),
+            Some("gnome-terminal")
+        );
+        assert_eq!(is_forbidden_process("gnome-terminal", None), Some("gnome-terminal"));
+
+        // GNOME Console / Ptyxis
+        assert_eq!(
+            is_forbidden_process("ptyxis", Some("/usr/bin/ptyxis")),
+            Some("ptyxis")
+        );
+        assert_eq!(is_forbidden_process("ptyxis", None), Some("ptyxis"));
+
+        // Xfce Terminal
+        assert_eq!(
+            is_forbidden_process("exo-terminal", Some("/usr/bin/exo-terminal")),
+            Some("exo-terminal")
+        );
+        assert_eq!(is_forbidden_process("exo-terminal", None), Some("exo-terminal"));
+
+        // Konsole
+        assert_eq!(
+            is_forbidden_process("konsole", Some("/usr/bin/konsole")),
+            Some("konsole")
+        );
+        assert_eq!(is_forbidden_process("konsole", None), Some("konsole"));
+
+        // Tilix
+        assert_eq!(
+            is_forbidden_process("tilix", Some("/usr/bin/tilix")),
+            Some("tilix")
+        );
+        assert_eq!(is_forbidden_process("tilix", None), Some("tilix"));
+
+        // xterm
+        assert_eq!(
+            is_forbidden_process("xterm", Some("/usr/bin/xterm")),
+            Some("xterm")
+        );
+        assert_eq!(is_forbidden_process("xterm", None), Some("xterm"));
+
+        // rxvt
+        assert_eq!(
+            is_forbidden_process("rxvt", Some("/usr/bin/rxvt")),
+            Some("rxvt")
+        );
+        assert_eq!(is_forbidden_process("rxvt", None), Some("rxvt"));
+
+        // Live check: if a terminal emulator is running, check_forbidden_processes()
+        // must detect it live.
+        let mut sys = System::new_all();
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All);
+        let terminal_running = sys.processes().values().any(|p| {
+            let name = p.name().to_string_lossy().to_lowercase();
+            let exe = p.exe().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            name.contains("gnome-terminal")
+                || name.contains("ptyxis")
+                || name.contains("konsole")
+                || name.contains("tilix")
+                || name.contains("xterm")
+                || name.contains("rxvt")
+                || exe.contains("gnome-terminal")
+                || exe.contains("ptyxis")
+                || exe.contains("konsole")
+                || exe.contains("tilix")
+                || exe.contains("xterm")
+        });
+
+        if terminal_running {
+            let detected = check_forbidden_processes();
+            let terminal_types = ["gnome-terminal", "ptyxis", "konsole", "tilix", "xterm", "rxvt"];
+            let mut found_terminal = false;
+            for t in &terminal_types {
+                let t_str = t.to_string();
+                if detected.contains(&t_str) {
+                    found_terminal = true;
+                    break;
+                }
+            }
+            assert!(
+                found_terminal,
+                "Expected at least one terminal type to be detected in check_forbidden_processes(), found: {:?}",
+                detected
+            );
+        }
     }
 }
 
