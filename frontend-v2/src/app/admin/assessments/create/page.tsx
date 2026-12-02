@@ -15,7 +15,7 @@ import {
   ArrowLeft, CheckCircle2, Clock, Plus, Trash2, Shield, ShieldAlert,
   ShieldOff, GripVertical, Settings, Save, Sparkles, X, GraduationCap,
   Lock, Search, Eye, EyeOff, Laptop, Monitor, KeyRound, Calculator, BookOpen, FileText,
-  ShieldCheck, Globe, Camera, Fingerprint
+  ShieldCheck, Globe, Camera, Mic, Fingerprint
 } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { ToastProvider, useToast } from "../../questions/create/_components/Toast"; // Reuse toast
@@ -851,6 +851,166 @@ function AssessmentBuilder() {
               <option value="system_default">Use only the system default camera</option>
             </select>
           </div>
+
+          {/* Microphone Monitoring Configuration */}
+          <section className="scroll-mt-14 space-y-3.5 rounded-xl border border-border bg-card p-3.5 shadow-sm lg:scroll-mt-20 sm:p-4">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-semibold">
+                <Mic className="w-4 h-4 text-primary" />
+                Microphone Monitoring
+              </h2>
+              <p className="text-xs text-muted-foreground mt-1">
+                Configure audio-level-based violation detection for the assessment.
+              </p>
+            </div>
+
+            <div className="space-y-4">
+              {/* Enable Microphone Monitoring Toggle */}
+              <div className="p-3 rounded-xl border border-border bg-background flex items-center justify-between gap-4 shadow-xs">
+                <div className="space-y-1">
+                  <AssessmentSettingHelp name="Enable Microphone Monitoring" label={
+                    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-semibold text-foreground">
+                      <Mic className="w-4 h-4 text-primary" />
+                      Enable Microphone Monitoring
+                    </span>
+                  }>
+                    When enabled, microphone permission will be requested at assessment start and audio levels will be monitored for violations.
+                  </AssessmentSettingHelp>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    aria-label="Enable Microphone Monitoring"
+                    checked={store.proctoring.useMicrophone}
+                    onChange={(e) => store.setProctoring({ useMicrophone: e.target.checked })}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-muted peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-border after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
+                </label>
+              </div>
+
+              {store.proctoring.useMicrophone && (
+                <div className="space-y-4 rounded-xl border border-border p-4 animate-in fade-in slide-in-from-top-1 duration-200">
+                  {/* Sound Threshold */}
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="audio-threshold" className="block text-sm font-semibold text-foreground">
+                        Sound Threshold
+                      </label>
+                      <AssessmentSettingHelp name="Sound Threshold" align="start">
+                        Threshold on a 0-100 scale (normalized RMS). Lower = more sensitive. 0-10: Quiet environment, 10-30: Normal classroom, 30+: Noisier environment.
+                      </AssessmentSettingHelp>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <input
+                        id="audio-threshold"
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="1"
+                        value={store.proctoring.audioThreshold}
+                        onChange={(e) => store.setProctoring({ audioThreshold: Math.max(0, Math.min(100, Number(e.target.value) || 0)) })}
+                        className="w-24 px-3 py-2 bg-background border border-border rounded-xl text-sm focus:ring-1 focus:ring-primary text-center"
+                        aria-describedby="threshold-help"
+                      />
+                      <span className="text-xs text-muted-foreground">(0-100 scale)</span>
+                    </div>
+                    <p id="threshold-help" className="text-xs text-muted-foreground">
+                      <strong>0-10:</strong> Quiet environment / high-proctored assessment — Higher sensitivity. Small increases in sound may trigger detection. Use only when background noise is minimal.<br />
+                      <strong>10-30:</strong> Normal classroom environment — Balanced sensitivity. Suitable as initial configuration for regular assessments.<br />
+                      <strong>Above 30:</strong> Noisier environment — Lower sensitivity. Test the configuration before conducting an actual assessment.
+                    </p>
+                  </div>
+
+                  {/* Minimum Duration */}
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="minimum-duration" className="block text-sm font-semibold text-foreground">
+                        Minimum Duration (seconds)
+                      </label>
+                      <AssessmentSettingHelp name="Minimum Duration" align="start">
+                        How long the audio level must remain above the threshold before registering a violation. Prevents brief spikes (keyboard clicks, mouse clicks) from triggering false violations.
+                      </AssessmentSettingHelp>
+                    </div>
+                    <select
+                      id="minimum-duration"
+                      value={store.proctoring.minimumDuration}
+                      onChange={(e) => store.setProctoring({ minimumDuration: Number(e.target.value) })}
+                      className="w-full max-w-xs rounded-lg border border-border bg-card px-3 py-2.5 text-sm text-foreground focus:ring-2 focus:ring-primary"
+                    >
+                      <option value={1}>1 second</option>
+                      <option value={2}>2 seconds</option>
+                      <option value={3}>3 seconds (default)</option>
+                      <option value={5}>5 seconds</option>
+                    </select>
+                  </div>
+
+                  {/* Allowed Violations */}
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="allowed-violations" className="block text-sm font-semibold text-foreground">
+                        Allowed Violations
+                      </label>
+                      <AssessmentSettingHelp name="Allowed Violations" align="start">
+                        Number of audio violations permitted before applying the assessment's violation policy. Set to 0 for zero tolerance.
+                      </AssessmentSettingHelp>
+                    </div>
+                    <select
+                      id="allowed-violations"
+                      value={store.proctoring.allowedViolations}
+                      onChange={(e) => store.setProctoring({ allowedViolations: Number(e.target.value) })}
+                      className="w-full max-w-xs rounded-lg border border-border bg-card px-3 py-2.5 text-sm text-foreground focus:ring-2 focus:ring-primary"
+                    >
+                      <option value={0}>0 violations (Zero tolerance)</option>
+                      <option value={1}>1 violation</option>
+                      <option value={2}>2 violations</option>
+                      <option value={3}>3 violations (default)</option>
+                    </select>
+                  </div>
+
+                  {/* Help/Instructions Section */}
+                  <div className="pt-2 border-t border-border">
+                    <h4 className="text-sm font-semibold text-foreground mb-2">Configuration Guide</h4>
+                    <div className="space-y-3 text-xs text-muted-foreground">
+                      <div className="p-3 rounded-lg bg-muted/50 border border-border/50">
+                        <p className="font-medium text-foreground mb-1">Threshold 0–10: Quiet Environment</p>
+                        <ul className="list-disc list-inside space-y-1">
+                          <li>Recommended for quiet examination halls</li>
+                          <li>Higher sensitivity — small increases in sound may trigger detection</li>
+                          <li>Use only when background noise is minimal</li>
+                        </ul>
+                      </div>
+                      <div className="p-3 rounded-lg bg-muted/50 border border-border/50">
+                        <p className="font-medium text-foreground mb-1">Threshold 10–30: Normal Environment</p>
+                        <ul className="list-disc list-inside space-y-1">
+                          <li>Recommended for normal classrooms</li>
+                          <li>Balanced sensitivity and background noise tolerance</li>
+                          <li>Suitable as initial configuration for regular assessments</li>
+                        </ul>
+                      </div>
+                      <div className="p-3 rounded-lg bg-muted/50 border border-border/50">
+                        <p className="font-medium text-foreground mb-1">Threshold Above 30: Noisier Environment</p>
+                        <ul className="list-disc list-inside space-y-1">
+                          <li>Recommended only when assessment environment has noticeable background noise</li>
+                          <li>Lower sensitivity — fewer false positives from ambient sound</li>
+                          <li>Test the configuration before conducting an actual assessment</li>
+                        </ul>
+                      </div>
+                      <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30">
+                        <p className="font-medium text-amber-300 mb-1">Important Notes</p>
+                        <ul className="list-disc list-inside space-y-1 text-xs text-amber-200">
+                          <li>A lower threshold increases sensitivity; a higher threshold reduces sensitivity</li>
+                          <li>Fans, keyboards, nearby conversations, and other background sounds can affect detection</li>
+                          <li>A sound-level violation does not prove that a student was communicating with someone</li>
+                          <li>Administrators should test and calibrate the threshold according to the examination environment</li>
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
 
         </section>
 

@@ -87,6 +87,9 @@ export async function requestAssessmentMedia({
 export interface AssessmentMediaRequirements {
   requireCamera: boolean;
   requireMicrophone: boolean;
+  audioThreshold?: number;      // 0-100 scale (normalized RMS)
+  minimumDuration?: number;     // seconds
+  allowedViolations?: number;   // number of audio violations permitted
   needsMediaGate: boolean;
   reason: string;
 }
@@ -163,12 +166,25 @@ export function resolveAssessmentMediaRequirements(
 
   const needsMediaGate = requireCamera || requireMicrophone;
 
+  // Microphone violation configuration (only meaningful when mic monitoring is enabled)
+  const micMonitoringEnabled =
+    requireMicrophone &&
+    !explicitMicOff &&
+    (explicitMicOn || modeRequiresMic);
+
+  const audioThreshold = Number(proctoring?.audioThreshold ?? 30) || 0;
+  const minimumDuration = Number(proctoring?.minimumDuration ?? 3) || 0;
+  const allowedViolations = Number(proctoring?.allowedViolations ?? 3) || 0;
+
   return {
     requireCamera,
     requireMicrophone,
+    audioThreshold: micMonitoringEnabled ? audioThreshold : undefined,
+    minimumDuration: micMonitoringEnabled ? minimumDuration : undefined,
+    allowedViolations: micMonitoringEnabled ? allowedViolations : undefined,
     needsMediaGate,
     reason: needsMediaGate
       ? `Media required: ${requireCamera ? "Camera" : ""}${requireCamera && requireMicrophone ? " & " : ""}${requireMicrophone ? "Microphone" : ""}`
-      : "Neither camera nor microphone is required by this assessment configuration.",
+      : "Neither camera nor microphone are required by this assessment configuration.",
   };
 }

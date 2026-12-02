@@ -222,6 +222,7 @@ export default function AssessmentResultsPage({
   const getViolationIcon = (type: string) => {
     switch (type) {
       case "voice_detected":
+      case "audio_level_exceeded":
         return <Mic className="w-3.5 h-3.5 text-amber-400" />;
       case "shortcut_attempt":
         return <Key className="w-3.5 h-3.5 text-rose-400" />;

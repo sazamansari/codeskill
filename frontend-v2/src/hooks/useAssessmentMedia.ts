@@ -16,6 +16,9 @@ interface AssessmentMediaOptions {
   cameraSelectionPolicy?: AssessmentCameraSelectionPolicy;
   requireCamera?: boolean;
   requireMicrophone?: boolean;
+  audioThreshold?: number;      // 0-100 scale (normalized RMS)
+  minimumDuration?: number;     // seconds
+  allowedViolations?: number;   // number of audio violations permitted
 }
 
 type FaceDetectorInstance = {
@@ -42,6 +45,9 @@ export function useAssessmentMedia(
     cameraSelectionPolicy = "student_select",
     requireCamera = true,
     requireMicrophone = true,
+    audioThreshold,
+    minimumDuration,
+    allowedViolations,
   }: AssessmentMediaOptions = {},
 ) {
   const reconnectRef = useRef<(() => Promise<void>) | null>(null);
@@ -55,7 +61,7 @@ export function useAssessmentMedia(
     audioContext: null as AudioContext | null,
     analyser: null as AnalyserNode | null,
     audioFrame: null as number | null,
-    cooldown: 0,
+    cooldownTimer: null as NodeJS.Timeout | null,
     analysisVideo: null as HTMLVideoElement | null,
     faceDetector: null as FaceDetectorInstance | null,
     faceDetectionFrame: null as number | null,
@@ -63,6 +69,10 @@ export function useAssessmentMedia(
     multipleFaceFrames: 0,
     faceCooldown: 0,
     audioListeners: new Set<(level: number) => void>(),
+    // Audio violation tracking (non-React state)
+    violationCount: 0,
+    lastViolationTimestamp: 0,
+    consecutiveAboveThresholdFrames: 0,
   });
   const [cameraActive, setCameraActive] = useState(false);
   const [micActive, setMicActive] = useState(false);
@@ -85,6 +95,10 @@ export function useAssessmentMedia(
     const session = sessionRef.current;
     if (session.audioFrame !== null) cancelAnimationFrame(session.audioFrame);
     session.audioFrame = null;
+    if (session.cooldownTimer !== null) {
+      clearTimeout(session.cooldownTimer);
+      session.cooldownTimer = null;
+    }
     if (session.faceDetectionFrame !== null) cancelAnimationFrame(session.faceDetectionFrame);
     session.faceDetectionFrame = null;
     session.faceDetector?.close();
@@ -123,9 +137,10 @@ export function useAssessmentMedia(
 
   useEffect(() => {
     if (sessionRef.current.id !== sessionId) sessionRef.current = {
-      id: sessionId, ended: false, stream: null, audioContext: null, analyser: null, audioFrame: null, cooldown: 0, analysisVideo: null,
+      id: sessionId, ended: false, stream: null, audioContext: null, analyser: null, audioFrame: null, cooldownTimer: null, analysisVideo: null,
       faceDetector: null, faceDetectionFrame: null, lastFaceCheck: 0, multipleFaceFrames: 0, faceCooldown: 0,
       audioListeners: new Set<(level: number) => void>(),
+      violationCount: 0, lastViolationTimestamp: 0, consecutiveAboveThresholdFrames: 0,
     };
     const session = sessionRef.current;
     if (!enabled || session.ended) return;
@@ -259,6 +274,14 @@ export function useAssessmentMedia(
         const data = new Uint8Array(analyser.frequencyBinCount);
         let lastAudioLevelUpdate = 0;
         let lastAudioLevel = 0;
+        // Configurable audio violation settings from assessment proctoring config
+        const threshold = requireMicrophone ? (audioThreshold ?? 30) : 0;      // 0-100 scale
+        const minDuration = requireMicrophone ? (minimumDuration ?? 3) : 0;    // seconds
+        const maxAllowedViolations = requireMicrophone ? (allowedViolations ?? 3) : 0;
+        let violationCount = session.violationCount || 0;
+        let aboveThresholdSince: number | null = null; // wall-clock time level first crossed threshold
+        const violationCooldown = 7000; // Minimum ms between violation events
+        const minDurationMs = minDuration * 1000;
         const detectAudio = () => {
           if (cancelled || session.ended || !session.analyser) return;
           analyser.getByteFrequencyData(data);
@@ -270,17 +293,39 @@ export function useAssessmentMedia(
             try { fn(normalized); } catch { /* ignore */ }
           });
 
+          // Track how long the level has continuously stayed above the threshold.
+          // Brief spikes (keyboard/mouse clicks) reset this and cannot trigger a violation.
+          const isAboveThresholdNow = normalized > threshold && threshold > 0;
+          if (isAboveThresholdNow) {
+            if (aboveThresholdSince === null) aboveThresholdSince = now;
+          } else {
+            aboveThresholdSince = null;
+          }
+
           // Throttle top-level React state updates to prevent main-thread choking on low-spec CPUs
-          const thresholdCrossed = (lastAudioLevel > 40) !== (normalized > 40);
+          const thresholdCrossed = (lastAudioLevel > threshold) !== (normalized > threshold);
           if (now - lastAudioLevelUpdate >= 1200 || (thresholdCrossed && now - lastAudioLevelUpdate >= 300)) {
             lastAudioLevelUpdate = now;
             lastAudioLevel = normalized;
             setAudioLevel(normalized);
           }
-          if (normalized > 42 && now > session.cooldown) {
-            session.cooldown = now + 7000;
-            violationRef.current("voice_detected", "Voice or elevated noise detected by microphone proctor");
+
+          // Violation detection: only trigger if the level has stayed above the threshold
+          // for the configured minimum duration AND we're within the allowed violation budget
+          // AND outside the cooldown window.
+          const sustainedMs = aboveThresholdSince === null ? 0 : now - aboveThresholdSince;
+          const canRecordViolation = violationCount < maxAllowedViolations && now > (session.lastViolationTimestamp || 0) + violationCooldown;
+
+          if (isAboveThresholdNow && sustainedMs >= minDurationMs && canRecordViolation) {
+            // Register violation
+            violationCount++;
+            session.lastViolationTimestamp = now;
+            session.violationCount = violationCount;
+            violationRef.current("audio_level_exceeded", `Audio level (${normalized}) exceeded threshold (${threshold}) for ${minDuration}+ seconds`);
+            // Reset the sustained window after a violation so the next one requires a fresh build-up
+            aboveThresholdSince = null;
           }
+
           session.audioFrame = requestAnimationFrame(detectAudio);
         };
         detectAudio();
@@ -313,7 +358,7 @@ export function useAssessmentMedia(
       window.removeEventListener("pagehide", onPageHide);
       releaseMedia();
     };
-  }, [cameraSelectionPolicy, enabled, requireCamera, requireMicrophone, sessionId, releaseMedia, stopCamera]);
+  }, [cameraSelectionPolicy, enabled, requireCamera, requireMicrophone, audioThreshold, minimumDuration, allowedViolations, sessionId, releaseMedia, stopCamera]);
 
   const reconnectMedia = useCallback(async () => {
     const requestReconnect = reconnectRef.current;

@@ -33,6 +33,11 @@ export type ProctoringSettings = {
   detectTabSwitch: boolean;
   maxTabSwitches: number;
   autoSubmitOnViolation: boolean;
+  // Microphone monitoring configuration
+  useMicrophone: boolean;
+  audioThreshold: number;        // 0-100 scale (normalized RMS)
+  minimumDuration: number;       // seconds (1, 2, 3, 5)
+  allowedViolations: number;     // 0, 1, 2, 3
 };
 
 export type ResultDisplaySettings = {
@@ -138,6 +143,11 @@ const defaultProctoring: ProctoringSettings = {
   detectTabSwitch: true,
   maxTabSwitches: 3,
   autoSubmitOnViolation: true,
+  // Microphone monitoring defaults
+  useMicrophone: true,
+  audioThreshold: 30,
+  minimumDuration: 3,
+  allowedViolations: 3,
 };
 
 let nextSectionId = 0;
@@ -269,6 +279,22 @@ export const useAssessmentStore = create<AssessmentStore>((set) => ({
           incoming.violationPenaltyMarks !== undefined
             ? Number(incoming.violationPenaltyMarks)
             : defaultProctoring.violationPenaltyMarks,
+        useMicrophone:
+          incoming.useMicrophone !== undefined
+            ? incoming.useMicrophone
+            : defaultProctoring.useMicrophone,
+        audioThreshold:
+          incoming.audioThreshold !== undefined
+            ? incoming.audioThreshold
+            : defaultProctoring.audioThreshold,
+        minimumDuration:
+          incoming.minimumDuration !== undefined
+            ? incoming.minimumDuration
+            : defaultProctoring.minimumDuration,
+        allowedViolations:
+          incoming.allowedViolations !== undefined
+            ? incoming.allowedViolations
+            : defaultProctoring.allowedViolations,
       },
       sections: assessment.sections ?? state.sections,
     };

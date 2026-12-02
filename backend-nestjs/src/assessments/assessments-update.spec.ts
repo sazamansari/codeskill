@@ -82,6 +82,10 @@ describe('assessment update persistence', () => {
       detectTabSwitch: false,
       maxTabSwitches: 3,
       autoSubmitOnViolation: true,
+      useMicrophone: true,
+      audioThreshold: 30,
+      minimumDuration: 3,
+      allowedViolations: 3,
     });
     expect(assessment.targetGroups).toEqual(['B']);
     expect(assessment.targetBatches).toEqual(['2026']);

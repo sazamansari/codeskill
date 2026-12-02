@@ -60,6 +60,32 @@ class UpdateAssessmentProctoringDto {
   @IsBoolean()
   @IsOptional()
   autoSubmitOnViolation?: boolean;
+
+  // Microphone monitoring configuration (only provided when updating)
+  @IsBoolean()
+  @IsOptional()
+  useMicrophone?: boolean;
+
+  @IsNumber()
+  @Type(() => Number)
+  @Min(0)
+  @Max(100)
+  @IsOptional()
+  audioThreshold?: number;        // 0-100 scale (normalized RMS)
+
+  @IsNumber()
+  @Type(() => Number)
+  @Min(1)
+  @Max(30)
+  @IsOptional()
+  minimumDuration?: number;       // seconds (1, 2, 3, 5)
+
+  @IsNumber()
+  @Type(() => Number)
+  @Min(0)
+  @Max(10)
+  @IsOptional()
+  allowedViolations?: number;     // 0, 1, 2, 3
 }
 
 export class UpdateAssessmentDto {

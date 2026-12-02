@@ -1194,6 +1194,22 @@ export class AssessmentsService {
             : dto.proctoring?.mode === 'non_proctored'
               ? false
               : (dto.proctoring?.autoSubmitOnViolation ?? true),
+        useMicrophone:
+          dto.proctoring?.mode === 'non_proctored'
+            ? false
+            : (dto.proctoring?.useMicrophone ?? true),
+        audioThreshold:
+          dto.proctoring?.audioThreshold !== undefined
+            ? Number(dto.proctoring?.audioThreshold)
+            : 30,
+        minimumDuration:
+          dto.proctoring?.minimumDuration !== undefined
+            ? Number(dto.proctoring?.minimumDuration)
+            : 3,
+        allowedViolations:
+          dto.proctoring?.allowedViolations !== undefined
+            ? Number(dto.proctoring?.allowedViolations)
+            : 3,
       },
       instructions: dto.instructions || [
         'Ensure a stable internet connection throughout the test duration.',
@@ -1520,6 +1536,20 @@ export class AssessmentsService {
         dto.proctoring.violationPenaltyMarks !== undefined
           ? Number(dto.proctoring.violationPenaltyMarks)
           : assessment.proctoring?.violationPenaltyMarks;
+      // Handle microphone settings — if mode changes to non_proctored, disable microphone
+      const useMicrophone = mode === 'non_proctored'
+        ? false
+        : (dto.proctoring.useMicrophone ?? assessment.proctoring?.useMicrophone ?? true);
+      // Backfill audio-level configuration defaults for existing assessments
+      const audioThreshold = dto.proctoring.audioThreshold !== undefined
+        ? Number(dto.proctoring.audioThreshold)
+        : (assessment.proctoring?.audioThreshold ?? 30);
+      const minimumDuration = dto.proctoring.minimumDuration !== undefined
+        ? Number(dto.proctoring.minimumDuration)
+        : (assessment.proctoring?.minimumDuration ?? 3);
+      const allowedViolations = dto.proctoring.allowedViolations !== undefined
+        ? Number(dto.proctoring.allowedViolations)
+        : (assessment.proctoring?.allowedViolations ?? 3);
 
       assessment.proctoring = {
         ...assessment.proctoring,
@@ -1529,6 +1559,10 @@ export class AssessmentsService {
         ...(violationPenaltyMarks !== undefined
           ? { violationPenaltyMarks }
           : {}),
+        useMicrophone,
+        audioThreshold,
+        minimumDuration,
+        allowedViolations,
       };
       if (mode) {
         assessment.mode = mode;

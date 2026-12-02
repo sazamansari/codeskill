@@ -202,6 +202,11 @@ export class Assessment {
     detectTabSwitch?: boolean;
     maxTabSwitches?: number;
     autoSubmitOnViolation?: boolean;
+    // Microphone monitoring configuration
+    useMicrophone?: boolean;
+    audioThreshold?: number;        // 0-100 scale (normalized RMS)
+    minimumDuration?: number;       // seconds (1, 2, 3, 5)
+    allowedViolations?: number;     // 0, 1, 2, 3
   };
 
   @Column({ type: 'jsonb', default: {} })
