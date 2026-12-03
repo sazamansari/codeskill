@@ -76,7 +76,7 @@ export async function applyContestSecurityReattemptMigration(
   // 4. Create contest_reattempt_grants table if missing
   await queryRunner.query(`
     CREATE TABLE IF NOT EXISTS "contest_reattempt_grants" (
-      "id" uuid NOT NULL DEFAULT uuid_generate_v4(),
+      "id" uuid NOT NULL DEFAULT pg_catalog.gen_random_uuid(),
       "contest_id" uuid NOT NULL,
       "user_id" uuid NOT NULL,
       "grantedBy" uuid,

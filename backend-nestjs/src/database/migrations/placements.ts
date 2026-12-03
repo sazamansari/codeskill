@@ -3,7 +3,7 @@ export async function applyPlacementsMigration(
   runner: MigrationQueryRunner,
 ): Promise<void> {
   await runner.query(`CREATE TABLE IF NOT EXISTS placements (
-    id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
     "companyName" varchar(180) NOT NULL,
     "companyProfile" text NOT NULL,
     "jobTitle" varchar(180) NOT NULL DEFAULT '',

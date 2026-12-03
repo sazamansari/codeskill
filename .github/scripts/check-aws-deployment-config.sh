@@ -17,14 +17,10 @@ fi
 if [[ ${BASH_REMATCH[1]} != "$account_id" ]]; then
   fail 'AWS_ROLE_TO_ASSUME and AWS_ACCOUNT_ID must target the same AWS account.'
 fi
-for name in FRONTEND_INSTANCE_ID BACKEND_INSTANCE_ID; do
-  value=${!name:-}
-  [[ $value =~ ^i-[0-9a-f]{8,17}$ ]] || fail "$name must contain the configured standalone EC2 instance ID."
-done
-for name in FRONTEND_ALB_URL BACKEND_ALB_URL; do
-  value=${!name:-}
-  [[ $value =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || fail "$name must contain an ALB base URL."
-done
+production_url=${PRODUCTION_BASE_URL:-}
+if [[ ! $production_url =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+  fail 'PRODUCTION_BASE_URL must be an HTTPS origin for the production readiness checks.'
+fi
 
 printf 'auth_mode=oidc\n' >> "${GITHUB_OUTPUT:?GitHub step output path is required}"
 printf 'AWS OIDC deployment configuration found for account %s\n' "$account_id"
