@@ -9,6 +9,10 @@ import { applyAssessmentResumeLimitMigration } from './migrations/assessment-res
 import { applyLearningModuleMigration } from './migrations/learning-module';
 import { applyFacultyAssignmentsMigration } from './migrations/faculty-assignments';
 import { applyAssessmentVdiOverrideMigration } from './migrations/assessment-vdi-override';
+import { applyAssessmentLockdownEnforcementMigration } from './migrations/assessment-lockdown-enforcement';
+import { applyAssessmentDockToolsMigration } from './migrations/assessment-dock-tools';
+import { applyAssessmentEnterpriseHardeningMigration } from './migrations/assessment-enterprise-hardening';
+import { applyAssessmentForensicWatermarkMigration } from './migrations/assessment-forensic-watermark';
 import { applyContestSubmissionScopeMigration, migrateContestSubmissionShards } from './migrations/contest-submission-scope';
 import { parseSubmissionShardingConfig } from './sharding/sharding.config';
 import { readShardingState, validateShardingState } from './sharding/sharding-state';
@@ -38,6 +42,10 @@ export async function runAssessmentSchemaMigrations(): Promise<void> {
         await applyLearningModuleMigration(runner);
         await applyFacultyAssignmentsMigration(runner);
         await applyAssessmentVdiOverrideMigration(runner);
+        await applyAssessmentLockdownEnforcementMigration(runner);
+        await applyAssessmentDockToolsMigration(runner);
+        await applyAssessmentEnterpriseHardeningMigration(runner);
+        await applyAssessmentForensicWatermarkMigration(runner);
         if (!sharding) await applyContestSubmissionScopeMigration(runner);
         await runner.commitTransaction();
       } catch (error) {
