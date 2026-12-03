@@ -1,4 +1,4 @@
-name: CodeSkill CI/CD — Immutable ECR Build & Standalone EC2 Deployment
+name: CodeSkill CI/CD — ECR Build & Auto Scaling Deployment
 
 on:
   push:
@@ -18,7 +18,7 @@ on:
           - frontend
           - backend
       image_tag:
-        description: 'Specific image tag to deploy or rollback to (leave blank for commit SHA)'
+        description: 'Previously published image tag to redeploy (leave blank to build this commit)'
         required: false
         default: ''
 
@@ -29,6 +29,9 @@ env:
   ECR_REGISTRY: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.ap-south-1.amazonaws.com
   FRONTEND_REPO: codeskill-prod-frontend
   BACKEND_REPO: codeskill-prod-backend
+  FRONTEND_ASG: codeskill-frontend-asg
+  BACKEND_ASG: codeskill-backend-asg
+  PRODUCTION_BASE_URL: ${{ vars.PRODUCTION_BASE_URL || 'https://codeskill.novaserve.cloud' }}
 
 permissions:
   id-token: write # Required for AWS OIDC authentication
@@ -116,14 +119,10 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
-      - name: Validate target account and standalone endpoints
+      - name: Validate target account and production URL
         env:
           AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
           AWS_ROLE_TO_ASSUME: ${{ vars.AWS_ROLE_TO_ASSUME }}
-          FRONTEND_INSTANCE_ID: ${{ vars.FRONTEND_INSTANCE_ID }}
-          BACKEND_INSTANCE_ID: ${{ vars.BACKEND_INSTANCE_ID }}
-          FRONTEND_ALB_URL: ${{ vars.FRONTEND_ALB_URL }}
-          BACKEND_ALB_URL: ${{ vars.BACKEND_ALB_URL }}
         run: .github/scripts/check-aws-deployment-config.sh
 
   # ============================================================================
@@ -169,7 +168,16 @@ jobs:
       - name: Log in to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
+      - name: Promote existing Backend image for deployment
+        if: github.event.inputs.image_tag != ''
+        env:
+          IMAGE_TAG: ${{ steps.determine-tag.outputs.tag }}
+        run: |
+          image="${ECR_REGISTRY}/${BACKEND_REPO}"
+          docker buildx imagetools create --prefer-index=false --tag "$image:latest" "$image:$IMAGE_TAG"
+
       - name: Build and Push Backend Docker Image
+        if: github.event.inputs.image_tag == ''
         uses: docker/build-push-action@v7
         with:
           context: ./backend-nestjs
@@ -221,7 +229,16 @@ jobs:
       - name: Log in to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
+      - name: Promote existing Frontend image for deployment
+        if: github.event.inputs.image_tag != ''
+        env:
+          IMAGE_TAG: ${{ steps.determine-tag.outputs.tag }}
+        run: |
+          image="${ECR_REGISTRY}/${FRONTEND_REPO}"
+          docker buildx imagetools create --prefer-index=false --tag "$image:latest" "$image:$IMAGE_TAG"
+
       - name: Build and Push Frontend Docker Image
+        if: github.event.inputs.image_tag == ''
         uses: docker/build-push-action@v7
         with:
           context: ./frontend-v2
@@ -234,10 +251,10 @@ jobs:
           cache-to: type=gha,mode=max,scope=frontend
 
   # ============================================================================
-  # 3. Deploy to the standalone production EC2 instances via Systems Manager
+  # 3. Roll the EC2 Auto Scaling groups using their existing launch templates
   # ============================================================================
   rollout:
-    name: Deploy Standalone Production Instances & Verify Health
+    name: Refresh Production Auto Scaling Groups & Verify Health
     needs: [build-backend, build-frontend]
     if: |
       always() &&
@@ -279,48 +296,27 @@ jobs:
           fi
           echo "Authenticated to AWS account ${actual_account}."
 
-      - name: Deploy Backend Image to Standalone EC2
+      - name: Refresh Backend Auto Scaling Group
         if: needs.build-backend.result == 'success'
-        env:
-          INSTANCE_ID: ${{ vars.BACKEND_INSTANCE_ID }}
-          IMAGE_TAG: ${{ needs.build-backend.outputs.deployment_tag }}
-        run: |
-          : "${INSTANCE_ID:?Set the BACKEND_INSTANCE_ID repository variable}"
-          image_uri="${ECR_REGISTRY}/${BACKEND_REPO}:${IMAGE_TAG}"
-          .github/scripts/deploy-standalone-instance.sh \
-            "$INSTANCE_ID" "$image_uri" "$BACKEND_REPO" \
-            codeskill-backend /api/health/ready
+        run: .github/scripts/refresh-production-asg.sh "$BACKEND_ASG"
 
-      - name: Deploy Frontend Image to Standalone EC2
+      - name: Refresh Frontend Auto Scaling Group
         if: needs.build-frontend.result == 'success'
-        env:
-          INSTANCE_ID: ${{ vars.FRONTEND_INSTANCE_ID }}
-          IMAGE_TAG: ${{ needs.build-frontend.outputs.deployment_tag }}
-        run: |
-          : "${INSTANCE_ID:?Set the FRONTEND_INSTANCE_ID repository variable}"
-          image_uri="${ECR_REGISTRY}/${FRONTEND_REPO}:${IMAGE_TAG}"
-          .github/scripts/deploy-standalone-instance.sh \
-            "$INSTANCE_ID" "$image_uri" "$FRONTEND_REPO" \
-            codeskill-frontend /health/ready
+        run: .github/scripts/refresh-production-asg.sh "$FRONTEND_ASG"
 
-      - name: Verify Production ALB Readiness
-        env:
-          FRONTEND_ALB_URL: ${{ vars.FRONTEND_ALB_URL }}
-          BACKEND_ALB_URL: ${{ vars.BACKEND_ALB_URL }}
+      - name: Verify Production Readiness
         run: |
-          : "${FRONTEND_ALB_URL:?Set the FRONTEND_ALB_URL repository variable}"
-          : "${BACKEND_ALB_URL:?Set the BACKEND_ALB_URL repository variable}"
           for attempt in {1..20}; do
-            frontend_status=$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" \
-              "${FRONTEND_ALB_URL}/health/ready" || true)
-            backend_status=$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" \
-              "${BACKEND_ALB_URL}/api/health/ready" || true)
+            frontend_status=$(curl --silent --show-error --max-time 10 --output /dev/null --write-out "%{http_code}" \
+              "${PRODUCTION_BASE_URL}/health/ready" || true)
+            backend_status=$(curl --silent --show-error --max-time 10 --output /dev/null --write-out "%{http_code}" \
+              "${PRODUCTION_BASE_URL}/api/health/ready" || true)
             echo "Attempt ${attempt}: frontend=${frontend_status}, backend=${backend_status}"
             if [[ "$frontend_status" == "200" && "$backend_status" == "200" ]]; then
-              echo "Both standalone services passed ALB readiness checks."
+              echo "Both production services passed readiness checks."
               exit 0
             fi
             sleep 15
           done
-          echo "Production ALB readiness checks did not pass within the timeout." >&2
+          echo "Production readiness checks did not pass within the timeout." >&2
           exit 1

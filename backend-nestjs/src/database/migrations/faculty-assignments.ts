@@ -5,7 +5,7 @@ export async function applyFacultyAssignmentsMigration(
 ): Promise<void> {
   await queryRunner.query(`
     CREATE TABLE IF NOT EXISTS "faculty_assignments" (
-      "id" uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+      "id" uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
       "faculty_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
       "batch_id" uuid NOT NULL REFERENCES "batches"("id") ON DELETE CASCADE,
       "course_code" varchar(100) NOT NULL,

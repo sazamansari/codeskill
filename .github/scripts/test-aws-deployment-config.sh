@@ -25,15 +25,12 @@ check() {
 valid_config=(
   AWS_ACCOUNT_ID=772759382177
   AWS_ROLE_TO_ASSUME=arn:aws:iam::772759382177:role/example-deploy
-  FRONTEND_INSTANCE_ID=i-04071052cabc1dbf5
-  BACKEND_INSTANCE_ID=i-039cbb19ddcd23345
-  FRONTEND_ALB_URL=http://frontend.example.amazonaws.com
-  BACKEND_ALB_URL=http://backend.example.amazonaws.com
+  PRODUCTION_BASE_URL=https://app.example.com
 )
 check failure
 check failure AWS_ACCOUNT_ID=772759382177
 check failure "${valid_config[@]}" AWS_ROLE_TO_ASSUME=arn:aws:iam::000000000000:role/example-deploy
-check failure "${valid_config[@]}" BACKEND_INSTANCE_ID=invalid
-check failure "${valid_config[@]}" FRONTEND_ALB_URL=invalid
+check failure "${valid_config[@]}" PRODUCTION_BASE_URL=https://app.example.com/a
+check failure "${valid_config[@]}" PRODUCTION_BASE_URL=http://app.example.com
 check oidc "${valid_config[@]}"
 printf 'PASS AWS OIDC deployment configuration: 6 cases\n'

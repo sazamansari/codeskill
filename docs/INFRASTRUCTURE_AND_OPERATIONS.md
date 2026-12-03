@@ -172,9 +172,9 @@ Located in `.github/workflows/`:
 ### 1. `deploy.yml` (Production Deployment Pipeline)
 - **Repository Target:** `sazamansari/codeskill`, with production deploys triggered by pushes to `main` or manual `workflow_dispatch`.
 - **Authentication:** GitHub Actions uses OIDC with the repository variable `AWS_ROLE_TO_ASSUME`. The role trust is restricted to the `main` branch and the workflow verifies the expected account ID before deploying. Long-lived AWS access keys are not used by this workflow.
-- **Repository Variables:** `AWS_ACCOUNT_ID`, `AWS_ROLE_TO_ASSUME`, `FRONTEND_INSTANCE_ID`, `BACKEND_INSTANCE_ID`, `FRONTEND_ALB_URL`, and `BACKEND_ALB_URL` identify the target account, role, standalone instances, and load balancers.
-- **Deployment:** Backend and frontend images are built with commit-SHA tags and pushed to the target account's ECR repositories. The workflow uses Systems Manager Run Command to update the two standalone EC2 services, restores the previous systemd unit if the new container fails readiness, and checks both ALB readiness endpoints afterward. The Piston machine is not changed by this workflow.
-- **IAM:** The OIDC role needs ECR push permissions plus `ssm:SendCommand` for `AWS-RunShellScript` and the configured backend/frontend EC2 instances, and `ssm:GetCommandInvocation` for polling. The additive SSM policy is defined in `terraform/environments/github-deploy-role/`.
+- **Repository Variables:** `AWS_ACCOUNT_ID` and `AWS_ROLE_TO_ASSUME` identify the deployment account and OIDC role. The optional `PRODUCTION_BASE_URL` overrides the HTTPS origin used for readiness checks.
+- **Deployment:** Backend and frontend images are pushed to ECR with commit SHA and `latest` tags. When a manual run specifies an existing image tag, the workflow promotes it to `latest`. Instance refreshes replace the selected Auto Scaling groups' EC2 instances using their current launch templates, which pull `latest` at boot. The workflow waits for the refreshes and checks both public readiness endpoints.
+- **IAM:** The deploy role needs ECR publish access, `autoscaling:StartInstanceRefresh` scoped to the current frontend and backend group ARNs, and read permissions for group and refresh status. Update the ARN references if Terraform recreates either Auto Scaling group.
 - **Validation:** Backend and frontend validation/build jobs run before image publication. The deployment configuration is validated before any AWS operations.
 
 ### 2. `piston-validation.yml` (Sandbox Integrity Pipeline)
