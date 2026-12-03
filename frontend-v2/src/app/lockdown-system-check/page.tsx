@@ -17,7 +17,6 @@ import {
   Wifi,
   Cpu,
   Info,
-  LogOut,
   ChevronRight,
   Sparkles,
   ExternalLink,
@@ -29,7 +28,6 @@ import {
   killBlockingApp,
   killAllBlockingApps,
   isLockdownClient,
-  logoutAndExitLockdown,
   exitLockdownApp,
   exportDiagnosticLogBundle,
   BlockingAppInfo,
@@ -43,7 +41,6 @@ export default function LockdownSystemCheckPage() {
   const [exportingLogs, setExportingLogs] = useState<boolean>(false);
   const [exportSuccessPath, setExportSuccessPath] = useState<string | null>(null);
   const [isClient, setIsClient] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<"all" | "os" | "display" | "media" | "apps" | "network">("all");
 
   // Media streams & active liveness state
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -344,15 +341,6 @@ export default function LockdownSystemCheckPage() {
             Re-run Diagnostic
           </button>
 
-          {isClient && (
-            <button
-              onClick={() => void logoutAndExitLockdown()}
-              className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-xs font-medium text-rose-300 transition-colors cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Exit LockDown
-            </button>
-          )}
         </div>
       </header>
 

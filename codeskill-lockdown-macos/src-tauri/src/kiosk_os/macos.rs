@@ -47,6 +47,85 @@ unsafe impl Sync for EventTapHandle {}
 static EVENT_TAP_HANDLE: std::sync::Mutex<Option<EventTapHandle>> = std::sync::Mutex::new(None);
 static CAFFEINATE_CHILD: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
 
+/// Apple Preview is a known route for opening files during an assessment. Ask it to
+/// close through NSWorkspace and verify the process exited before enabling kiosk mode.
+pub fn ensure_preview_closed() -> Result<(), String> {
+    use objc2_app_kit::NSWorkspace;
+
+    let previews = unsafe {
+        let running = NSWorkspace::sharedWorkspace().runningApplications();
+        (0..running.count())
+            .filter_map(|i| {
+                let app = running.objectAtIndex(i);
+                if app.isTerminated() {
+                    return None;
+                }
+                let bundle_id = app.bundleIdentifier().map(|s| s.to_string()).unwrap_or_default();
+                let pid = app.processIdentifier() as u32;
+                bundle_id
+                    .eq_ignore_ascii_case("com.apple.preview")
+                    .then_some((app, pid))
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for (app, pid) in previews {
+        crate::security::log_diagnostic_entry(
+            "WARN",
+            "RESTRICTED_APP",
+            &format!("Apple Preview was running before exam lockdown (PID {}). Requesting graceful termination.", pid),
+        );
+        let accepted = unsafe { app.terminate() };
+        if !accepted && !unsafe { app.isTerminated() } {
+            return Err(format!(
+                "Apple Preview (PID {}) did not accept the close request. Close Preview and try again.",
+                pid
+            ));
+        }
+
+        let exited = (0..30).any(|_| {
+            if unsafe { app.isTerminated() } {
+                true
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                unsafe { app.isTerminated() }
+            }
+        });
+        if !exited {
+            crate::security::log_diagnostic_entry(
+                "ERROR",
+                "RESTRICTED_APP",
+                &format!("Apple Preview (PID {}) remained open after the graceful close request; exam launch blocked.", pid),
+            );
+            return Err(format!(
+                "Apple Preview (PID {}) is still running. Close it manually before launching the examination.",
+                pid
+            ));
+        }
+        crate::security::log_diagnostic_entry(
+            "INFO",
+            "RESTRICTED_APP",
+            &format!("Apple Preview (PID {}) terminated before exam lockdown.", pid),
+        );
+    }
+    Ok(())
+}
+
+pub fn preview_is_running() -> bool {
+    use objc2_app_kit::NSWorkspace;
+    unsafe {
+        let running = NSWorkspace::sharedWorkspace().runningApplications();
+        (0..running.count()).any(|i| {
+            let app = running.objectAtIndex(i);
+            if app.isTerminated() {
+                return false;
+            }
+            let bundle_id = app.bundleIdentifier().map(|s| s.to_string()).unwrap_or_default();
+            bundle_id.eq_ignore_ascii_case("com.apple.preview")
+        })
+    }
+}
+
 unsafe extern "C" fn swallow_cancel_operation(
     _this: *mut std::ffi::c_void,
     _cmd: *const std::ffi::c_void,

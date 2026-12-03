@@ -141,7 +141,7 @@ resource "aws_wafv2_web_acl" "main" {
 }
 
 resource "aws_wafv2_web_acl_association" "alb" {
-  count        = var.scope == "REGIONAL" && var.alb_arn != "" ? 1 : 0
+  count        = var.scope == "REGIONAL" && var.associate_alb ? 1 : 0
   resource_arn = var.alb_arn
   web_acl_arn  = aws_wafv2_web_acl.main.arn
 }
