@@ -16,14 +16,14 @@ variable "github_deploy_role_name" {
   default     = "codeskill-prod-github-deploy"
 }
 
-variable "frontend_instance_id" {
-  description = "Standalone production frontend EC2 instance"
+variable "frontend_asg_name" {
+  description = "Production frontend Auto Scaling group refreshed by deploy.yml"
   type        = string
-  default     = "i-04071052cabc1dbf5"
+  default     = "codeskill-frontend-asg"
 }
 
-variable "backend_instance_id" {
-  description = "Standalone production backend EC2 instance"
+variable "backend_asg_name" {
+  description = "Production backend Auto Scaling group refreshed by deploy.yml"
   type        = string
-  default     = "i-039cbb19ddcd23345"
+  default     = "codeskill-backend-asg"
 }

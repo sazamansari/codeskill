@@ -13,8 +13,8 @@ provider "aws" {
   allowed_account_ids = [var.aws_account_id]
 }
 
-# Add only the SSM permissions required by deploy.yml. The existing role trust,
-# ECR permissions, and other inline policies remain managed separately.
+# Add only the Auto Scaling permissions required by deploy.yml. The existing
+# role trust, ECR permissions, and other inline policies remain managed separately.
 resource "aws_iam_role_policy" "standalone_instance_deployment" {
   name = "CodeSkillStandaloneInstanceDeployment"
   role = var.github_deploy_role_name
@@ -23,20 +23,19 @@ resource "aws_iam_role_policy" "standalone_instance_deployment" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "SendRunShellScriptToCodeSkillInstances"
-        Effect = "Allow"
-        Action = ["ssm:SendCommand"]
-        Resource = [
-          "arn:aws:ssm:${var.aws_region}::document/AWS-RunShellScript",
-          "arn:aws:ec2:${var.aws_region}:${var.aws_account_id}:instance/${var.frontend_instance_id}",
-          "arn:aws:ec2:${var.aws_region}:${var.aws_account_id}:instance/${var.backend_instance_id}"
-        ]
+        Sid      = "DescribeProductionAutoScalingGroupsAndRefreshes"
+        Effect   = "Allow"
+        Action   = ["autoscaling:DescribeAutoScalingGroups", "autoscaling:DescribeInstanceRefreshes"]
+        Resource = "*"
       },
       {
-        Sid      = "ReadDeploymentCommandStatus"
+        Sid      = "StartProductionAutoScalingInstanceRefresh"
         Effect   = "Allow"
-        Action   = ["ssm:GetCommandInvocation"]
-        Resource = "*"
+        Action   = ["autoscaling:StartInstanceRefresh"]
+        Resource = [
+          "arn:aws:autoscaling:${var.aws_region}:${var.aws_account_id}:autoScalingGroup:*:autoScalingGroupName/${var.frontend_asg_name}",
+          "arn:aws:autoscaling:${var.aws_region}:${var.aws_account_id}:autoScalingGroup:*:autoScalingGroupName/${var.backend_asg_name}"
+        ]
       }
     ]
   })
