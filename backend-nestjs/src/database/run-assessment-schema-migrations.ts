@@ -27,6 +27,9 @@ export async function runAssessmentSchemaMigrations(): Promise<void> {
       try {
         // Share the rollout lock with the existing migration runner.
         await runner.query('SELECT pg_advisory_xact_lock(1902230159)');
+        // The startup migrations below define UUID defaults using uuid_generate_v4().
+        // Ensure the extension exists before any of those schema changes run.
+        await runner.query('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"');
         validateShardingState(sharding, await readShardingState(runner));
         await applyPlacementsMigration(runner);
         await applyContestSecurityReattemptMigration(runner);
