@@ -1,5 +1,11 @@
 terraform {
   required_version = ">= 1.5.0"
+  backend "s3" {
+    bucket  = "codeskill-tfstate-772759382177-ap-south-1"
+    key     = "codeskill/production/terraform.tfstate"
+    region  = "ap-south-1"
+    encrypt = true
+  }
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -26,7 +32,7 @@ provider "aws" {
 locals {
   name_prefix  = "codeskill-prod"
   domain_name  = var.domain_name
-  account_id   = "239939507154"
+  account_id   = "772759382177"
   ecr_registry = "${local.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
 }
 
@@ -257,9 +263,10 @@ module "alb" {
 }
 
 module "waf" {
-  source      = "../../modules/waf"
-  name_prefix = local.name_prefix
-  alb_arn     = module.alb.alb_arn
+  source        = "../../modules/waf"
+  name_prefix   = local.name_prefix
+  associate_alb = true
+  alb_arn       = module.alb.alb_arn
 }
 
 # -----------------------------------------------------------------------------
@@ -268,6 +275,7 @@ module "waf" {
 module "s3" {
   source                = "../../modules/s3"
   name_prefix           = local.name_prefix
+  bucket_name           = "${local.name_prefix}-${local.account_id}-files-reports"
   enable_public_avatars = true
 }
 
@@ -307,7 +315,7 @@ module "redis" {
   vpc_id                        = module.vpc.vpc_id
   private_db_subnet_ids         = module.vpc.private_db_subnet_ids
   authorized_security_group_ids = [aws_security_group.backend.id]
-  node_type                     = "cache.t4g.micro"
+  node_type                     = "cache.t4g.small"
   transit_encryption_enabled    = false
   at_rest_encryption_enabled    = false
 }
