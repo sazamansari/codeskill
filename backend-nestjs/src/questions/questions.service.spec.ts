@@ -3,7 +3,7 @@ jest.mock('@nestjs/typeorm', () => ({
 }));
 
 import { BadRequestException } from '@nestjs/common';
-import * as XLSX from 'xlsx';
+import * as ExcelJS from 'exceljs';
 import { QuestionsService } from './questions.service';
 
 describe('QuestionsService - True/False Questions Handling', () => {
@@ -289,21 +289,33 @@ describe('QuestionsService - True/False Questions Handling', () => {
     });
 
     it('imports MCQ slug and options through validation and persistence', async () => {
-      const sheet = XLSX.utils.json_to_sheet([{
-        title: 'Java Inheritance',
-        url_slug: 'java-inheritance',
-        question: 'Which statement correctly describes inheritance in Java?',
-        question_type: 'single_choice',
-        topic: 'Java',
-        option_a: 'A class inherits members from another class',
-        option_b: 'Inheritance prevents code reuse',
-        option_c: 'Java classes inherit from multiple classes directly',
-        option_d: 'Inheritance applies only to interfaces',
-        correct_answer: 'A',
-      }]);
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, sheet, 'MCQs');
-      const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('MCQs');
+      sheet.addRow([
+        'title',
+        'url_slug',
+        'question',
+        'question_type',
+        'topic',
+        'option_a',
+        'option_b',
+        'option_c',
+        'option_d',
+        'correct_answer',
+      ]);
+      sheet.addRow([
+        'Java Inheritance',
+        'java-inheritance',
+        'Which statement correctly describes inheritance in Java?',
+        'single_choice',
+        'Java',
+        'A class inherits members from another class',
+        'Inheritance prevents code reuse',
+        'Java classes inherit from multiple classes directly',
+        'Inheritance applies only to interfaces',
+        'A',
+      ]);
+      const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
       const preview = await service.parseAndValidateQuestionsImport(buffer);
 
       expect(preview.validRows).toHaveLength(1);
@@ -352,15 +364,27 @@ describe('QuestionsService - True/False Questions Handling', () => {
         options: [],
       };
       mockQuestionRepo.find.mockResolvedValueOnce([collision]).mockResolvedValueOnce([collision]);
-      const sheet = XLSX.utils.json_to_sheet([{
-        title: 'Java Inheritance Basics',
-        question: 'What is inheritance?',
-        question_type: 'single_choice',
-        topic: 'Java', option_a: 'A', option_b: 'B', correct_answer: 'A',
-      }]);
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, sheet, 'MCQs');
-      const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('MCQs');
+      sheet.addRow([
+        'title',
+        'question',
+        'question_type',
+        'topic',
+        'option_a',
+        'option_b',
+        'correct_answer',
+      ]);
+      sheet.addRow([
+        'Java Inheritance Basics',
+        'What is inheritance?',
+        'single_choice',
+        'Java',
+        'A',
+        'B',
+        'A',
+      ]);
+      const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
       const preview = await service.parseAndValidateQuestionsImport(buffer);
       expect(preview.validRows[0].slug).toBe('java-inheritance-basics-2');
     });

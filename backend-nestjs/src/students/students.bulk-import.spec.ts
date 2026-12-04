@@ -2,7 +2,7 @@ jest.mock('@nestjs/typeorm', () => ({ InjectRepository: () => () => {} }));
 jest.mock('@nestjs/bullmq', () => ({ InjectQueue: () => () => {} }));
 
 import { StudentsService } from './students.service';
-import * as xlsx from 'xlsx';
+import * as ExcelJS from 'exceljs';
 
 describe('Students Bulk Import & Validation', () => {
   let service: StudentsService;
@@ -48,11 +48,17 @@ describe('Students Bulk Import & Validation', () => {
     );
   });
 
-  const createWorkbookBuffer = (rows: Record<string, any>[]): Buffer => {
-    const ws = xlsx.utils.json_to_sheet(rows);
-    const wb = xlsx.utils.book_new();
-    xlsx.utils.book_append_sheet(wb, ws, 'Students');
-    return xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  const createWorkbookBuffer = async (rows: Record<string, any>[]): Promise<Buffer> => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Students');
+    if (rows.length > 0) {
+      const headers = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
+      ws.addRow(headers);
+      for (const row of rows) {
+        ws.addRow(headers.map((h) => (row[h] === undefined ? '' : row[h])));
+      }
+    }
+    return Buffer.from(await wb.xlsx.writeBuffer());
   };
 
   it('validates required fields, formats, and phone numbers', async () => {
@@ -77,7 +83,7 @@ describe('Students Bulk Import & Validation', () => {
       },
     ];
 
-    const buffer = createWorkbookBuffer(rows);
+    const buffer = await createWorkbookBuffer(rows);
     const result = await service.parseAndValidateImport(buffer);
 
     expect(result.total).toBe(2);
@@ -125,7 +131,7 @@ describe('Students Bulk Import & Validation', () => {
       },
     ];
 
-    const buffer = createWorkbookBuffer(rows);
+    const buffer = await createWorkbookBuffer(rows);
     const result = await service.parseAndValidateImport(buffer);
 
     expect(result.duplicates).toBe(2); // 1 DB duplicate, 1 file duplicate
@@ -143,7 +149,7 @@ describe('Students Bulk Import & Validation', () => {
       },
     ];
 
-    const buffer = createWorkbookBuffer(rows);
+    const buffer = await createWorkbookBuffer(rows);
     const result = await service.parseAndValidateImport(buffer, {
       defaultBatch: 'Batch-2026-A',
       defaultDepartment: 'Computer Science',
@@ -160,7 +166,7 @@ describe('Students Bulk Import & Validation', () => {
   });
 
   it('accepts ordinal semester values from university spreadsheets', async () => {
-    const buffer = createWorkbookBuffer([{
+    const buffer = await createWorkbookBuffer([{
       'Roll No': 2416438,
       Name: 'Aadarshdeep Singh',
       'Email Id': '2416438.cse.coe@cgc.edu.in',
@@ -312,7 +318,7 @@ describe('Students Bulk Import & Validation', () => {
       constructor: { prototype: { admin: true } },
     };
 
-    const buffer = createWorkbookBuffer([maliciousRow]);
+    const buffer = await createWorkbookBuffer([maliciousRow]);
     const result = await service.parseAndValidateImport(buffer);
 
     expect(result.valid).toBe(1);
@@ -322,7 +328,7 @@ describe('Students Bulk Import & Validation', () => {
   });
 
   it('rejects disallowed prototype pollution sheet names (AUD-SEC-002)', async () => {
-    const buffer = createWorkbookBuffer([{ uid: 'CU_1', name: 'Valid User', email: 'v@test.com' }]);
+    const buffer = await createWorkbookBuffer([{ uid: 'CU_1', name: 'Valid User', email: 'v@test.com' }]);
     await expect(
       service.parseAndValidateImport(buffer, { sheetName: '__proto__' }),
     ).rejects.toThrow('Disallowed worksheet name');

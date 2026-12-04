@@ -13,7 +13,10 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
-import * as xlsx from 'xlsx';
+import {
+  loadSpreadsheetSheetsFromBuffer,
+  type LoadedSpreadsheetSheets,
+} from '../common/spreadsheet/spreadsheet.util';
 import { CreateStudentDto } from './dto/create-student.dto';
 import { UpdateStudentDto } from './dto/update-student.dto';
 import { QueryStudentsDto } from './dto/query-students.dto';
@@ -379,25 +382,19 @@ export class StudentsService {
     },
     requireSheetSelection = false,
   ) {
-    let workbook: xlsx.WorkBook;
+    let loaded: LoadedSpreadsheetSheets;
     try {
-      workbook = xlsx.read(fileBuffer, {
-        type: 'buffer',
-        cellFormula: false,
-        cellHTML: false,
-        cellNF: false,
-        cellStyles: false,
-        sheetStubs: false,
-        raw: true,
-        dense: true,
+      loaded = await loadSpreadsheetSheetsFromBuffer(fileBuffer, {
+        maxRows: 1002,
       });
     } catch (e: any) {
+      if (e instanceof BadRequestException) throw e;
       throw new BadRequestException(
         'Unable to parse spreadsheet file: ' + e.message,
       );
     }
 
-    const sheetNames = (workbook.SheetNames || []).filter(
+    const sheetNames = (loaded.sheetNames || []).filter(
       (s) => s && !['__proto__', 'constructor', 'prototype'].includes(s.trim().toLowerCase()),
     );
     if (!sheetNames.length) {
@@ -427,10 +424,7 @@ export class StudentsService {
       };
     }
 
-    const rawParsed = xlsx.utils.sheet_to_json<Record<string, any>>(
-      workbook.Sheets[selectedSheet],
-      { defval: '' },
-    );
+    const rawParsed = loaded.getSheetObjects(selectedSheet);
 
     if (!rawParsed || rawParsed.length === 0) {
       throw new BadRequestException('Uploaded sheet is empty');

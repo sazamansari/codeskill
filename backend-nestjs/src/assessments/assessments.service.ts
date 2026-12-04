@@ -2086,7 +2086,7 @@ export class AssessmentsService {
   }
 
   async resolveStudentUids(file: Express.Multer.File) {
-    const { uniqueUids, duplicateCount } = parseAssessmentStudentUids(file);
+    const { uniqueUids, duplicateCount } = await parseAssessmentStudentUids(file);
     const qb = this.activeStudentDirectory();
     if (!qb) throw new ServiceUnavailableException('The student directory is unavailable.');
     const users = await qb.andWhere('LOWER(TRIM(u.uid)) IN (:...uids)', {
